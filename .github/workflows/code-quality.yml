@@ -1,8 +1,8 @@
 name: Code Quality
 
+# Called by ci.yml, so that the CI Gate waits for it.
 on:
-  pull_request:
-    branches: [main]
+  workflow_call:
 
 permissions:
   contents: read

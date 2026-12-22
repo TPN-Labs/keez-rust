@@ -1,8 +1,11 @@
 name: Tests & Coverage
 
+# Pull requests run this through ci.yml, so that the CI Gate waits for it.
 on:
-  pull_request:
-    branches: [main]
+  workflow_call:
+    secrets:
+      CODECOV_TOKEN:
+        required: false
   push:
     branches: [main]
 

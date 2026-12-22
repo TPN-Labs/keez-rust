@@ -1,19 +1,38 @@
 name: Semantic PRs
 
-# pull_request_target runs with write access on pull requests from forks.
-# Never check out or run the pull request's code here.
+# Reports "title / Validate PR title", which the TPN-Labs organization ruleset
+# requires. Same rules as reusable-semantic-pr.yml in the private
+# TPN-Labs/GitHub-Actions repository, which this public repository can't call.
+#
+# Uses pull_request because pull_request_target fails at startup here.
+# The title is read from an env var, never interpolated into the script.
 on:
-  pull_request_target:
-    types: [opened, edited, synchronize]
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
 
-permissions:
-  pull-requests: read
+permissions: {}
 
 jobs:
-  main:
-    name: Validate PR title
+  title:
+    # The ruleset requires this exact check name.
+    name: title / Validate PR title
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: amannn/action-semantic-pull-request@v6
+      - name: Validate PR title
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PREFIXES: fix|feat|ci|docs|chore|test|refactor|perf
+        run: |
+          scope='[a-z0-9]+(-[a-z0-9]+)*'
+          if [ "$PR_AUTHOR" = "dependabot[bot]" ]; then
+            scope='[^)]+'
+          fi
+
+          if printf '%s' "$PR_TITLE" | grep -Eq "^($PREFIXES)(\($scope\))?: .+"; then
+            echo "PR title is valid."
+          else
+            echo "::error::PR title must be '<type>: <summary>' or '<type>(<area>): <summary>', where <type> is one of '$PREFIXES'."
+            exit 1
+          fi
