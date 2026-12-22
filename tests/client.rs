@@ -20,7 +20,7 @@ fn rejects_an_invalid_base_url() {
         let result = KeezClient::builder("a", "b", "c", Environment::Live)
             .base_url(url)
             .build();
-        assert!(matches!(result, Err(Error::Config(_))), "{url}");
+        assert!(matches!(result, Err(Error::Validation { .. })), "{url}");
     }
 }
 
@@ -104,7 +104,7 @@ async fn api_errors_carry_the_keez_message() {
     assert_eq!(error.status().unwrap(), 400);
     assert_eq!(
         error.to_string(),
-        "failed to get all invoices: Seria nu permite spatii"
+        "Failed to get all invoices: Seria nu permite spatii"
     );
     assert_eq!(api_requests(&server).await.len(), 1);
 }
@@ -205,11 +205,37 @@ async fn post_retries_can_be_enabled() {
 
 #[tokio::test]
 async fn ids_cannot_change_the_request_path() {
-    let (server, client) = setup().await;
-    client.items().get_by_id("a/b?c#d").await.unwrap_err();
-    let requests = api_requests(&server).await;
-    assert_eq!(
-        requests[0].url.path(),
-        format!("{API}/client-eid/items/a%2Fb%3Fc%23d")
-    );
+    // Keez decodes `%2F` and resolves dot segments, and the `url` crate drops
+    // tabs and line breaks, so none of these can be made safe by encoding them.
+    for id in [
+        "", "  ", ".", "..", "../x", "a/b", "a/", "..\\x", ".\t.", "a\nb", "a\r",
+    ] {
+        let (server, client) = setup().await;
+        let error = client.items().get_by_id(id).await.unwrap_err();
+        let message = format!("Invalid external ID: {id:?}");
+        assert!(matches!(error, Error::Validation { .. }), "{id:?}");
+        assert_eq!(error.to_string(), message);
+        assert_eq!(error.problems(), [message]);
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn other_characters_in_ids_are_percent_encoded() {
+    for (id, encoded) in [
+        ("a?b#c", "a%3Fb%23c"),
+        ("%2e%2e", "%252e%252e"),
+        ("..%2Fx", "..%252Fx"),
+    ] {
+        let (server, _) = setup().await;
+        let client = KeezClient::builder("app-id", id, "s3cret", Environment::Staging)
+            .base_url(server.uri())
+            .build()
+            .unwrap();
+        client.items().get_by_id(id).await.unwrap_err();
+        assert_eq!(
+            api_requests(&server).await[0].url.path(),
+            format!("{API}/{encoded}/items/{encoded}")
+        );
+    }
 }

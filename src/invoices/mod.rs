@@ -14,8 +14,9 @@ pub use self::request::{
 };
 pub use self::response::{AllInvoicesResponse, InvoiceItem, InvoiceResponse, ShortInvoiceResponse};
 use crate::Error;
-use crate::client::{Created, KeezClient};
+use crate::client::{Created, KeezClient, Operation};
 use crate::http::DOWNLOAD_TIMEOUT;
+use crate::validate::{path_id, require_id};
 
 /// Invoice operations. Obtained from [`KeezClient::invoices`].
 #[derive(Debug, Clone, Copy)]
@@ -31,7 +32,14 @@ impl InvoiceClient<'_> {
     ) -> Result<AllInvoicesResponse, Error> {
         let query = params.map(InvoiceFilterParams::query).unwrap_or_default();
         self.client
-            .scoped_request("get all invoices", Method::GET, &["invoices"])
+            .scoped_request(
+                Operation {
+                    name: "invoices.get_all",
+                    failure: "Failed to get all invoices",
+                },
+                Method::GET,
+                &["invoices"],
+            )
             .send_query(&query)
             .await?
             .json()
@@ -40,7 +48,14 @@ impl InvoiceClient<'_> {
     /// Gets an invoice by its external ID.
     pub async fn get_by_id(&self, invoice_id: &str) -> Result<InvoiceResponse, Error> {
         self.client
-            .scoped_request("get invoice", Method::GET, &["invoices", invoice_id])
+            .scoped_request(
+                Operation {
+                    name: "invoices.get_by_id",
+                    failure: "Failed to get invoice details",
+                },
+                Method::GET,
+                &["invoices", path_id(invoice_id, "external ID")?],
+            )
             .send()
             .await?
             .json()
@@ -52,7 +67,14 @@ impl InvoiceClient<'_> {
     pub async fn create(&self, invoice: impl Into<InvoiceRequestV2>) -> Result<String, Error> {
         let created: Created = self
             .client
-            .scoped_request("create invoice", Method::POST, &["invoices"])
+            .scoped_request(
+                Operation {
+                    name: "invoices.create",
+                    failure: "Failed to create invoice",
+                },
+                Method::POST,
+                &["invoices"],
+            )
             .send_json(&InvoiceBody::from(invoice.into()))
             .await?
             .json()?;
@@ -62,7 +84,14 @@ impl InvoiceClient<'_> {
     /// Replaces an invoice.
     pub async fn update(&self, invoice_id: &str, invoice: &InvoiceRequestV2) -> Result<(), Error> {
         self.client
-            .scoped_request("update invoice", Method::PUT, &["invoices", invoice_id])
+            .scoped_request(
+                Operation {
+                    name: "invoices.update",
+                    failure: "Failed to update invoice",
+                },
+                Method::PUT,
+                &["invoices", path_id(invoice_id, "external ID")?],
+            )
             .send_json(&InvoiceBody::from(invoice.clone()))
             .await?;
         Ok(())
@@ -71,8 +100,15 @@ impl InvoiceClient<'_> {
     /// Deletes an invoice.
     pub async fn delete(&self, invoice_id: &str) -> Result<(), Error> {
         self.client
-            .scoped_request("delete invoice", Method::DELETE, &["invoices"])
-            .send_json(&json!({ "externalId": invoice_id }))
+            .scoped_request(
+                Operation {
+                    name: "invoices.delete",
+                    failure: "Failed to delete invoice",
+                },
+                Method::DELETE,
+                &["invoices"],
+            )
+            .send_json(&json!({ "externalId": require_id(invoice_id, "external ID")? }))
             .await?;
         Ok(())
     }
@@ -80,8 +116,15 @@ impl InvoiceClient<'_> {
     /// Validates an invoice, turning a draft into a final invoice.
     pub async fn validate(&self, invoice_id: &str) -> Result<(), Error> {
         self.client
-            .scoped_request("validate invoice", Method::POST, &["invoices", "valid"])
-            .send_json(&json!({ "externalId": invoice_id }))
+            .scoped_request(
+                Operation {
+                    name: "invoices.validate",
+                    failure: "Failed to validate invoice",
+                },
+                Method::POST,
+                &["invoices", "valid"],
+            )
+            .send_json(&json!({ "externalId": require_id(invoice_id, "external ID")? }))
             .await?;
         Ok(())
     }
@@ -89,8 +132,15 @@ impl InvoiceClient<'_> {
     /// Cancels an invoice.
     pub async fn cancel(&self, invoice_id: &str) -> Result<(), Error> {
         self.client
-            .scoped_request("cancel invoice", Method::POST, &["invoices", "canceled"])
-            .send_json(&json!({ "externalId": invoice_id }))
+            .scoped_request(
+                Operation {
+                    name: "invoices.cancel",
+                    failure: "Failed to cancel invoice",
+                },
+                Method::POST,
+                &["invoices", "canceled"],
+            )
+            .send_json(&json!({ "externalId": require_id(invoice_id, "external ID")? }))
             .await?;
         Ok(())
     }
@@ -103,11 +153,14 @@ impl InvoiceClient<'_> {
         let reply = self
             .client
             .scoped_request(
-                "submit invoice to eFactura",
+                Operation {
+                    name: "invoices.submit_efactura",
+                    failure: "Failed to submit invoice to eFactura",
+                },
                 Method::POST,
                 &["invoices", "efactura", "submitted"],
             )
-            .send_json(&json!({ "externalId": invoice_id }))
+            .send_json(&json!({ "externalId": require_id(invoice_id, "external ID")? }))
             .await?;
         // The submission went through at this point; an unexpected body is not a failure.
         let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap_or_default();
@@ -128,6 +181,7 @@ impl InvoiceClient<'_> {
         recipients: impl Into<SendInvoiceEmailParams>,
         invoice_id: &str,
     ) -> Result<(), Error> {
+        let invoice_id = require_id(invoice_id, "external ID")?;
         let params = recipients.into();
         let mut recipients = json!({ "to": params.to });
         if !params.cc.is_empty() {
@@ -139,7 +193,10 @@ impl InvoiceClient<'_> {
         // Unlike the others, this endpoint is not scoped to a client.
         self.client
             .request(
-                "send invoice email",
+                Operation {
+                    name: "invoices.send_email",
+                    failure: "Failed to send invoice email",
+                },
                 Method::POST,
                 &["invoices", "delivery"],
             )
@@ -160,9 +217,12 @@ impl InvoiceClient<'_> {
         let reply = self
             .client
             .scoped_request(
-                "download invoice PDF",
+                Operation {
+                    name: "invoices.download_pdf",
+                    failure: "Failed to download invoice PDF",
+                },
                 Method::GET,
-                &["invoices", invoice_id, "pdf"],
+                &["invoices", path_id(invoice_id, "external ID")?, "pdf"],
             )
             .timeout(DOWNLOAD_TIMEOUT)
             .send()

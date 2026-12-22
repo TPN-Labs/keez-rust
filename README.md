@@ -255,7 +255,7 @@ use keez_invoicing::Error;
 match client.invoices().get_by_id("INVOICE_ID").await {
     Ok(invoice) => println!("Total: {} {}", invoice.gross_amount, invoice.currency_code),
     Err(Error::Auth { message, .. }) => eprintln!("Authentication failed: {message}"),
-    Err(Error::Api { message, status, .. }) => eprintln!("Keez said {status:?}: {message}"),
+    Err(Error::Api(error)) => eprintln!("Keez answered {:?}: {error}", error.status),
     Err(error) => eprintln!("{error}"),
 }
 # }

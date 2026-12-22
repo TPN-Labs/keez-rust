@@ -8,7 +8,8 @@ pub use self::filter::ItemFilterParams;
 pub use self::request::{CreateItemRequest, PatchItemRequest, UpdateItemRequest};
 pub use self::response::{AllItemsResponse, ItemResponse};
 use crate::Error;
-use crate::client::{Created, KeezClient};
+use crate::client::{Created, KeezClient, Operation};
+use crate::validate::path_id;
 
 /// Item operations. Obtained from [`KeezClient::items`].
 #[derive(Debug, Clone, Copy)]
@@ -24,7 +25,14 @@ impl ItemClient<'_> {
     ) -> Result<AllItemsResponse, Error> {
         let query = params.map(ItemFilterParams::query).unwrap_or_default();
         self.client
-            .scoped_request("get all items", Method::GET, &["items"])
+            .scoped_request(
+                Operation {
+                    name: "items.get_all",
+                    failure: "Failed to get all items",
+                },
+                Method::GET,
+                &["items"],
+            )
             .send_query(&query)
             .await?
             .json()
@@ -33,7 +41,14 @@ impl ItemClient<'_> {
     /// Gets an item by its external ID.
     pub async fn get_by_id(&self, item_id: &str) -> Result<ItemResponse, Error> {
         self.client
-            .scoped_request("get item", Method::GET, &["items", item_id])
+            .scoped_request(
+                Operation {
+                    name: "items.get_by_id",
+                    failure: "Failed to get item by ID",
+                },
+                Method::GET,
+                &["items", path_id(item_id, "external ID")?],
+            )
             .send()
             .await?
             .json()
@@ -47,7 +62,14 @@ impl ItemClient<'_> {
         };
         let created: Created = self
             .client
-            .scoped_request("create item", Method::POST, &["items"])
+            .scoped_request(
+                Operation {
+                    name: "items.create",
+                    failure: "Failed to create item",
+                },
+                Method::POST,
+                &["items"],
+            )
             .send_json(&item)
             .await?
             .json()?;
@@ -57,7 +79,14 @@ impl ItemClient<'_> {
     /// Replaces an item.
     pub async fn update(&self, item_id: &str, item: &UpdateItemRequest) -> Result<(), Error> {
         self.client
-            .scoped_request("update item", Method::PUT, &["items", item_id])
+            .scoped_request(
+                Operation {
+                    name: "items.update",
+                    failure: "Failed to update item",
+                },
+                Method::PUT,
+                &["items", path_id(item_id, "external ID")?],
+            )
             .send_json(item)
             .await?;
         Ok(())
@@ -66,7 +95,14 @@ impl ItemClient<'_> {
     /// Changes only the given fields of an item.
     pub async fn patch(&self, item_id: &str, item: &PatchItemRequest) -> Result<(), Error> {
         self.client
-            .scoped_request("patch item", Method::PATCH, &["items", item_id])
+            .scoped_request(
+                Operation {
+                    name: "items.patch",
+                    failure: "Failed to patch item",
+                },
+                Method::PATCH,
+                &["items", path_id(item_id, "external ID")?],
+            )
             .send_json(item)
             .await?;
         Ok(())

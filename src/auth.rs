@@ -4,8 +4,8 @@ use serde::Deserialize;
 use tracing::{debug, error};
 
 use crate::KeezClient;
-use crate::error::Error;
-use crate::http::error_message;
+use crate::error::{Error, answer_reason};
+use crate::http::{SendError, read};
 
 /// Tokens are refreshed this long before they actually expire.
 const TOKEN_EXPIRY_BUFFER: Duration = Duration::from_secs(5 * 60);
@@ -35,10 +35,10 @@ impl KeezClient {
     }
 
     async fn fetch_token(&self) -> Result<Token, Error> {
-        let transport_error = |e: reqwest::Error| Error::Auth {
-            message: e.to_string(),
-            status: None,
-            source: Some(e),
+        let transport_error = |e: SendError| Error::Auth {
+            message: e.source.to_string(),
+            status: e.status,
+            source: Some(e.source),
         };
         let requested_at = Instant::now();
         let response = self
@@ -56,21 +56,21 @@ impl KeezClient {
             ])
             .send()
             .await
-            .map_err(transport_error)?;
-        let status = response.status();
-        let body = response.bytes().await.map_err(transport_error)?;
+            .map_err(|e| transport_error(e.into()))?;
+        let (status, _, body) = read(response).await.map_err(transport_error)?;
         if !status.is_success() {
             return Err(Error::Auth {
-                message: error_message(status, &body),
+                message: answer_reason(status, &body),
                 status: Some(status),
                 source: None,
             });
         }
-        let token: TokenResponse =
-            serde_json::from_slice(&body).map_err(|source| Error::Decode {
-                operation: "authenticate",
-                source,
-            })?;
+        let token: TokenResponse = serde_json::from_slice(&body).map_err(|_| Error::Auth {
+            // The JSON error is left out on purpose: it may quote a usable token.
+            message: format!("Unexpected token response (HTTP {})", status.as_u16()),
+            status: Some(status),
+            source: None,
+        })?;
         let lifetime = Duration::from_secs(token.expires_in).saturating_sub(TOKEN_EXPIRY_BUFFER);
         Ok(Token {
             value: token.access_token,

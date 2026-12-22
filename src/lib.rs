@@ -22,9 +22,10 @@ mod items;
 mod list;
 mod number;
 mod types;
+mod validate;
 
 pub use client::{Environment, KeezClient, KeezClientBuilder};
-pub use error::Error;
+pub use error::{ApiError, Error, ErrorDetail};
 pub use invoices::{
     AllInvoicesResponse, DiscountType, InvoiceClient, InvoiceFilterParams, InvoiceItem,
     InvoiceLineItem, InvoiceRequest, InvoiceRequestV2, InvoiceResponse, Partner,
