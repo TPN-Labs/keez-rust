@@ -3,11 +3,12 @@ mod filter;
 mod request;
 mod response;
 
+use futures_core::Stream;
 use reqwest::Method;
 use serde_json::json;
 
 use self::body::InvoiceBody;
-pub use self::filter::InvoiceFilterParams;
+pub use self::filter::{InvoiceFilterParams, InvoiceOrderProperty};
 pub use self::request::{
     DiscountType, InvoiceLineItem, InvoiceRequest, InvoiceRequestV2, Partner,
     SendInvoiceEmailParams,
@@ -16,6 +17,7 @@ pub use self::response::{AllInvoicesResponse, InvoiceItem, InvoiceResponse, Shor
 use crate::Error;
 use crate::client::{Created, KeezClient, Operation};
 use crate::http::DOWNLOAD_TIMEOUT;
+use crate::list::iterate;
 use crate::validate::{path_id, require_id};
 
 /// Invoice operations. Obtained from [`KeezClient::invoices`].
@@ -24,13 +26,16 @@ pub struct InvoiceClient<'a> {
     pub(crate) client: &'a KeezClient,
 }
 
-impl InvoiceClient<'_> {
+impl<'a> InvoiceClient<'a> {
     /// Lists invoices, optionally filtered.
     pub async fn get_all(
         &self,
         params: Option<&InvoiceFilterParams>,
     ) -> Result<AllInvoicesResponse, Error> {
-        let query = params.map(InvoiceFilterParams::query).unwrap_or_default();
+        let query = params
+            .map(InvoiceFilterParams::query)
+            .transpose()?
+            .unwrap_or_default();
         self.client
             .scoped_request(
                 Operation {
@@ -43,6 +48,49 @@ impl InvoiceClient<'_> {
             .send_query(&query)
             .await?
             .json()
+    }
+
+    /// Iterates over the invoices, optionally filtered, reading them page by page.
+    ///
+    /// `page_size` is the number of invoices each request reads, 100 by default. A
+    /// page is requested only when its rows are needed. `params.offset` is where
+    /// the iteration starts, and `params.count` cannot be set. The stream ends
+    /// after the first error.
+    ///
+    /// Pages are read by position, so invoices created or deleted in the meantime
+    /// move the later pages: some can be skipped or returned twice.
+    ///
+    /// ```no_run
+    /// use futures_util::TryStreamExt;
+    ///
+    /// # async fn run(client: keez_invoicing::KeezClient) -> Result<(), keez_invoicing::Error> {
+    /// let mut invoices = std::pin::pin!(client.invoices().iterate(None, None));
+    /// while let Some(invoice) = invoices.try_next().await? {
+    ///     println!("{}", invoice.external_id);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn iterate(
+        &self,
+        params: Option<&InvoiceFilterParams>,
+        page_size: Option<u32>,
+    ) -> impl Stream<Item = Result<ShortInvoiceResponse, Error>> + Send + use<'a> {
+        let invoices = *self;
+        let params = params.cloned().unwrap_or_default();
+        iterate(
+            params.offset,
+            params.count,
+            page_size,
+            move |offset, count| {
+                let params = InvoiceFilterParams {
+                    offset: Some(offset),
+                    count: Some(count),
+                    ..params.clone()
+                };
+                async move { invoices.get_all(Some(&params)).await }
+            },
+        )
     }
 
     /// Gets an invoice by its external ID.

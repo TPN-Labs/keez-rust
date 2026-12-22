@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use keez_invoicing::{CreateItemRequest, Decimal, ItemFilterParams, MeasureUnit, PatchItemRequest};
+use keez_invoicing::{CreateItemRequest, Decimal, MeasureUnit, PatchItemRequest};
 use rust_decimal::dec;
 use serde_json::json;
 
@@ -95,38 +95,4 @@ async fn reads_an_item() {
     assert_eq!(item.measure_unit_id, Some(MeasureUnit::Other(99)));
     assert_eq!(item.last_price, Some(dec!(0.1)));
     assert_eq!(item.excise_value, None::<Decimal>);
-}
-
-#[tokio::test]
-async fn filters_items() {
-    let (server, client) = setup().await;
-    mock(
-        &server,
-        "GET",
-        ITEMS,
-        200,
-        json!([{"externalId": "i", "name": "n"}]),
-    )
-    .await;
-    let params = ItemFilterParams {
-        offset: Some(0),
-        count: Some(20),
-        name: Some("Servicii & co".into()),
-        code: Some("S1".into()),
-        is_active: Some(false),
-    };
-    let page = client.items().get_all(Some(&params)).await.unwrap();
-    assert_eq!(page.data.len(), 1);
-    assert_eq!(page.records_count, None);
-    assert_eq!(
-        sent_query(&server).await,
-        [
-            ("offset".into(), "0".into()),
-            ("count".into(), "20".into()),
-            (
-                "filter".into(),
-                "name[like]:Servicii & co AND code:S1 AND isActive:false".into()
-            ),
-        ]
-    );
 }

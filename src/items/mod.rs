@@ -2,13 +2,15 @@ mod filter;
 mod request;
 mod response;
 
+use futures_core::Stream;
 use reqwest::Method;
 
-pub use self::filter::ItemFilterParams;
+pub use self::filter::{ItemFilterParams, ItemOrderProperty};
 pub use self::request::{CreateItemRequest, PatchItemRequest, UpdateItemRequest};
 pub use self::response::{AllItemsResponse, ItemResponse};
 use crate::Error;
 use crate::client::{Created, KeezClient, Operation};
+use crate::list::iterate;
 use crate::validate::path_id;
 
 /// Item operations. Obtained from [`KeezClient::items`].
@@ -17,14 +19,18 @@ pub struct ItemClient<'a> {
     pub(crate) client: &'a KeezClient,
 }
 
-impl ItemClient<'_> {
+impl<'a> ItemClient<'a> {
     /// Lists items, optionally filtered.
     pub async fn get_all(
         &self,
         params: Option<&ItemFilterParams>,
     ) -> Result<AllItemsResponse, Error> {
-        let query = params.map(ItemFilterParams::query).unwrap_or_default();
-        self.client
+        let query = params
+            .map(ItemFilterParams::query)
+            .transpose()?
+            .unwrap_or_default();
+        let data: Vec<ItemResponse> = self
+            .client
             .scoped_request(
                 Operation {
                     name: "items.get_all",
@@ -35,7 +41,61 @@ impl ItemClient<'_> {
             )
             .send_query(&query)
             .await?
-            .json()
+            .json()?;
+
+        // Unlike invoices, items come as a bare array without paging details.
+        let (offset, count) = params.map_or((None, None), |p| (p.offset, p.count));
+        let first = u64::from(offset.unwrap_or(0));
+        let len = data.len() as u64;
+        Ok(AllItemsResponse {
+            first: Some(first),
+            last: len.checked_sub(1).map(|last| first + last),
+            records_count: (offset.is_none() && count.is_none()).then_some(len),
+            data,
+        })
+    }
+
+    /// Iterates over the items, optionally filtered, reading them page by page.
+    ///
+    /// `page_size` is the number of items each request reads, 100 by default. A
+    /// page is requested only when its rows are needed. `params.offset` is where
+    /// the iteration starts, and `params.count` cannot be set. The stream ends
+    /// after the first error.
+    ///
+    /// Pages are read by position, so items created or deleted in the meantime
+    /// move the later pages: some can be skipped or returned twice.
+    ///
+    /// ```no_run
+    /// use futures_util::TryStreamExt;
+    ///
+    /// # async fn run(client: keez_invoicing::KeezClient) -> Result<(), keez_invoicing::Error> {
+    /// let mut items = std::pin::pin!(client.items().iterate(None, None));
+    /// while let Some(item) = items.try_next().await? {
+    ///     println!("{}", item.external_id);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn iterate(
+        &self,
+        params: Option<&ItemFilterParams>,
+        page_size: Option<u32>,
+    ) -> impl Stream<Item = Result<ItemResponse, Error>> + Send + use<'a> {
+        let items = *self;
+        let params = params.cloned().unwrap_or_default();
+        iterate(
+            params.offset,
+            params.count,
+            page_size,
+            move |offset, count| {
+                let params = ItemFilterParams {
+                    offset: Some(offset),
+                    count: Some(count),
+                    ..params.clone()
+                };
+                async move { items.get_all(Some(&params)).await }
+            },
+        )
     }
 
     /// Gets an item by its external ID.

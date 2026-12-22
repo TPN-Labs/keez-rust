@@ -28,14 +28,14 @@ pub use client::{Environment, KeezClient, KeezClientBuilder};
 pub use error::{ApiError, Error, ErrorDetail};
 pub use invoices::{
     AllInvoicesResponse, DiscountType, InvoiceClient, InvoiceFilterParams, InvoiceItem,
-    InvoiceLineItem, InvoiceRequest, InvoiceRequestV2, InvoiceResponse, Partner,
-    SendInvoiceEmailParams, ShortInvoiceResponse,
+    InvoiceLineItem, InvoiceOrderProperty, InvoiceRequest, InvoiceRequestV2, InvoiceResponse,
+    Partner, SendInvoiceEmailParams, ShortInvoiceResponse,
 };
 pub use items::{
-    AllItemsResponse, CreateItemRequest, ItemClient, ItemFilterParams, ItemResponse,
-    PatchItemRequest, UpdateItemRequest,
+    AllItemsResponse, CreateItemRequest, ItemClient, ItemFilterParams, ItemOrderProperty,
+    ItemResponse, PatchItemRequest, UpdateItemRequest,
 };
-pub use list::Page;
+pub use list::{Direction, OrderBy, Page};
 pub use rust_decimal::Decimal;
 pub use types::{InvoiceStatus, ItemCategory, MeasureUnit, PaymentType};
 
