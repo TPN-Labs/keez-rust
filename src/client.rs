@@ -1,19 +1,19 @@
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use reqwest::{Method, RequestBuilder, Url};
+use reqwest::header::HeaderMap;
+use reqwest::{Method, RequestBuilder, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
-use tracing::{debug, error};
+use tracing::error;
 
-use crate::error::Error;
-use crate::http::{REQUEST_TIMEOUT, RetryPolicy, error_message};
+use crate::auth::Token;
+use crate::error::{ApiError, Error, with_causes};
+use crate::http::{REQUEST_TIMEOUT, RetryPolicy, SendError};
+use crate::validate::{Problems, path_id};
 use crate::{InvoiceClient, ItemClient};
-
-/// Tokens are refreshed this long before they actually expire.
-const TOKEN_EXPIRY_BUFFER: Duration = Duration::from_secs(5 * 60);
 
 /// Keez environment to talk to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,18 +74,11 @@ impl KeezClientBuilder {
 
     /// Builds the client. No request is sent until the first API call.
     pub fn build(self) -> Result<KeezClient, Error> {
-        let base_url = Url::parse(&self.base_url)
-            .map_err(|e| Error::Config(format!("base URL {:?}: {e}", self.base_url)))?;
-        if base_url.cannot_be_a_base() {
-            return Err(Error::Config(format!(
-                "base URL {:?} cannot be a base",
-                self.base_url
-            )));
-        }
+        let base_url = self.check()?;
         let http = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .build()
-            .map_err(|e| Error::Config(e.to_string()))?;
+            .map_err(|e| Error::validation(format!("Failed to create the HTTP client: {e}")))?;
         Ok(KeezClient {
             inner: Arc::new(Inner {
                 application_id: self.application_id,
@@ -97,6 +90,33 @@ impl KeezClientBuilder {
                 token: Mutex::new(None),
             }),
         })
+    }
+
+    /// Reports every unusable option at once. The secret's value is never shown.
+    fn check(&self) -> Result<Url, Error> {
+        let mut problems = Problems::default();
+        if self.application_id.trim().is_empty() {
+            problems.push("application_id must be a non-empty string");
+        }
+        if self.client_eid.trim().is_empty() {
+            problems.push("client_eid must be a non-empty string");
+        } else if let Err(error) = path_id(&self.client_eid, "client EID") {
+            problems.push(error.to_string());
+        }
+        if self.secret.trim().is_empty() {
+            problems.push("secret must be a non-empty string");
+        }
+        let base_url = Url::parse(&self.base_url)
+            .map_err(|e| e.to_string())
+            .and_then(|url| match url.cannot_be_a_base() {
+                true => Err("cannot be a base".to_owned()),
+                false => Ok(url),
+            });
+        if let Err(problem) = &base_url {
+            problems.push(format!("Invalid base URL {:?}: {problem}", self.base_url));
+        }
+        problems.into_result("KeezClient options")?;
+        Ok(base_url.expect("a bad base URL is one of the problems"))
     }
 }
 
@@ -111,25 +131,14 @@ impl fmt::Debug for KeezClientBuilder {
     }
 }
 
-struct Inner {
-    application_id: String,
-    client_eid: String,
-    secret: String,
-    base_url: Url,
-    retry: RetryPolicy,
-    http: reqwest::Client,
-    token: Mutex<Option<Token>>,
-}
-
-struct Token {
-    value: String,
-    refresh_at: Instant,
-}
-
-#[derive(Deserialize)]
-struct TokenResponse {
-    access_token: String,
-    expires_in: u64,
+pub(crate) struct Inner {
+    pub application_id: String,
+    pub client_eid: String,
+    pub secret: String,
+    pub base_url: Url,
+    pub retry: RetryPolicy,
+    pub http: reqwest::Client,
+    pub token: Mutex<Option<Token>>,
 }
 
 /// Client for the Keez API.
@@ -138,7 +147,7 @@ struct TokenResponse {
 /// share the same connection pool and token.
 #[derive(Clone)]
 pub struct KeezClient {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 impl fmt::Debug for KeezClient {
@@ -192,7 +201,7 @@ impl KeezClient {
         ItemClient { client: self }
     }
 
-    fn url(&self, segments: &[&str]) -> Url {
+    pub(crate) fn url(&self, segments: &[&str]) -> Url {
         let mut url = self.inner.base_url.clone();
         url.path_segments_mut()
             .expect("base URL is checked when the client is built")
@@ -204,7 +213,7 @@ impl KeezClient {
     /// Starts a request under `/api/v1.0/public-api`.
     pub(crate) fn request(
         &self,
-        operation: &'static str,
+        operation: Operation,
         method: Method,
         path: &[&str],
     ) -> Request<'_> {
@@ -222,7 +231,7 @@ impl KeezClient {
     /// Starts a request under `/api/v1.0/public-api/{clientEid}`.
     pub(crate) fn scoped_request(
         &self,
-        operation: &'static str,
+        operation: Operation,
         method: Method,
         path: &[&str],
     ) -> Request<'_> {
@@ -230,67 +239,21 @@ impl KeezClient {
         segments.extend(path);
         self.request(operation, method, &segments)
     }
+}
 
-    async fn token(&self) -> Result<String, Error> {
-        // Held across the refresh so that concurrent callers share a single one.
-        let mut token = self.inner.token.lock().await;
-        if let Some(token) = token.as_ref().filter(|t| Instant::now() < t.refresh_at) {
-            return Ok(token.value.clone());
-        }
-        debug!("Keez token missing or expiring, refreshing");
-        let fresh = self.fetch_token().await.inspect_err(|e| error!("{e}"))?;
-        Ok(token.insert(fresh).value.clone())
-    }
-
-    async fn fetch_token(&self) -> Result<Token, Error> {
-        let transport_error = |e: reqwest::Error| Error::Auth {
-            message: e.to_string(),
-            status: None,
-            source: Some(e),
-        };
-        let requested_at = Instant::now();
-        let response = self
-            .inner
-            .http
-            .post(self.url(&["idp", "connect", "token"]))
-            .form(&[
-                (
-                    "client_id",
-                    format!("app{}", self.inner.application_id).as_str(),
-                ),
-                ("client_secret", &self.inner.secret),
-                ("grant_type", "client_credentials"),
-                ("scope", "public-api"),
-            ])
-            .send()
-            .await
-            .map_err(transport_error)?;
-        let status = response.status();
-        let body = response.bytes().await.map_err(transport_error)?;
-        if !status.is_success() {
-            return Err(Error::Auth {
-                message: error_message(status, &body),
-                status: Some(status),
-                source: None,
-            });
-        }
-        let token: TokenResponse =
-            serde_json::from_slice(&body).map_err(|source| Error::Decode {
-                operation: "authenticate",
-                source,
-            })?;
-        let lifetime = Duration::from_secs(token.expires_in).saturating_sub(TOKEN_EXPIRY_BUFFER);
-        Ok(Token {
-            value: token.access_token,
-            refresh_at: requested_at + lifetime,
-        })
-    }
+/// What a request does, as shown in errors.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Operation {
+    /// Method of the crate, e.g. `invoices.create`.
+    pub name: &'static str,
+    /// Start of the error message, e.g. `Failed to create invoice`.
+    pub failure: &'static str,
 }
 
 /// A request that has not been sent yet.
 pub(crate) struct Request<'a> {
     client: &'a KeezClient,
-    operation: &'static str,
+    operation: Operation,
     method: Method,
     url: Url,
     timeout: Duration,
@@ -337,18 +300,33 @@ impl Request<'_> {
             })
             .await;
         let error = match result {
-            Ok((status, body)) if status.is_success() => return Ok(Reply { operation, body }),
-            Ok((status, body)) => Error::Api {
-                operation,
-                message: error_message(status, &body),
-                status: Some(status),
-                source: None,
-            },
-            Err(e) => Error::Api {
-                operation,
-                message: e.to_string(),
-                status: None,
-                source: Some(e),
+            Ok((status, headers, body)) if status.is_success() => {
+                return Ok(Reply {
+                    status,
+                    headers,
+                    body,
+                    operation,
+                });
+            }
+            Ok((status, _, body)) => Error::Api(Box::new(ApiError::from_answer(
+                operation.name,
+                operation.failure,
+                status,
+                &body,
+            ))),
+            Err(SendError {
+                sent: false,
+                source,
+                ..
+            }) => {
+                let message = format!("{}: {}", operation.failure, with_causes(&source));
+                Error::Api(Box::new(ApiError::not_sent(operation.name, message)))
+            }
+            Err(SendError { status, source, .. }) => Error::Network {
+                operation: operation.name,
+                message: format!("{}: {source}", operation.failure),
+                status,
+                source,
             },
         };
         error!("{error}");
@@ -356,17 +334,30 @@ impl Request<'_> {
     }
 }
 
-/// Body of a successful response.
+/// A successful response.
 pub(crate) struct Reply {
-    operation: &'static str,
+    pub status: StatusCode,
+    #[expect(dead_code, reason = "the PDF download will read the file name from it")]
+    pub headers: HeaderMap,
     pub body: Vec<u8>,
+    operation: Operation,
 }
 
 impl Reply {
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, Error> {
-        serde_json::from_slice(&self.body).map_err(|source| Error::Decode {
-            operation: self.operation,
-            source,
+        serde_json::from_slice(&self.body).map_err(|source| {
+            let error = Error::Decode {
+                operation: self.operation.name,
+                message: format!(
+                    "{}: Keez returned an unexpected response (HTTP {}): {source}",
+                    self.operation.failure,
+                    self.status.as_u16()
+                ),
+                status: self.status,
+                source,
+            };
+            error!("{error}");
+            error
         })
     }
 }
@@ -376,4 +367,50 @@ impl Reply {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Created {
     pub external_id: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    /// Tested here because callers cannot change the timeout.
+    #[tokio::test]
+    async fn a_timeout_is_a_network_error() {
+        let server = MockServer::start().await;
+        let token = serde_json::json!({"access_token": "the-token", "expires_in": 3600});
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(token))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+            .mount(&server)
+            .await;
+        let client = KeezClient::builder("app-id", "client-eid", "s3cret", Environment::Staging)
+            .base_url(server.uri())
+            .max_retries(0)
+            .build()
+            .unwrap();
+
+        let operation = Operation {
+            name: "items.get_all",
+            failure: "Failed to get all items",
+        };
+        let result = client
+            .scoped_request(operation, Method::GET, &["items"])
+            .timeout(Duration::from_millis(50))
+            .send()
+            .await;
+        match result {
+            Err(Error::Network { status, source, .. }) => {
+                assert_eq!(status, None);
+                assert!(source.is_timeout());
+            }
+            Err(error) => panic!("{error:?}"),
+            Ok(_) => panic!("the request did not time out"),
+        }
+    }
 }

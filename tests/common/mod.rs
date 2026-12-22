@@ -1,5 +1,7 @@
 #![allow(dead_code)] // Each test binary uses a different subset.
 
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
 use keez_invoicing::{Environment, KeezClient, KeezClientBuilder};
@@ -68,4 +70,52 @@ pub async fn sent_query(server: &MockServer) -> Vec<(String, String)> {
     let requests = api_requests(server).await;
     assert_eq!(requests.len(), 1);
     requests[0].url.query_pairs().into_owned().collect()
+}
+
+/// Starts a server that hands out tokens, answers every other request with
+/// `response` as is, and then closes the connection. Returns its base URL.
+///
+/// `response` can be cut short, or empty for no answer at all.
+pub fn cut_off_server(response: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            if read_request(&stream).starts_with("POST /idp/") {
+                let body = r#"{"access_token":"the-token","expires_in":3600}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            } else {
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        }
+    });
+    url
+}
+
+/// Reads a whole request, since closing a connection with unread data can
+/// discard the answer, and returns its first line.
+pub fn read_request(stream: &TcpStream) -> String {
+    let mut reader = BufReader::new(stream);
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line).unwrap();
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let line = line.trim().to_ascii_lowercase();
+        if line.is_empty() {
+            break;
+        }
+        if let Some(value) = line.strip_prefix("content-length:") {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    reader.read_exact(&mut vec![0; length]).unwrap();
+    request_line
 }

@@ -1,10 +1,33 @@
 use std::time::Duration;
 
+use reqwest::header::HeaderMap;
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use tracing::warn;
 
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Status, headers and body of a complete response.
+pub(crate) type Answer = (StatusCode, HeaderMap, Vec<u8>);
+
+/// Why there is no complete response.
+pub(crate) struct SendError {
+    /// Whether Keez may have received the request.
+    pub sent: bool,
+    /// Set if the connection was lost after the status had arrived.
+    pub status: Option<StatusCode>,
+    pub source: reqwest::Error,
+}
+
+impl From<reqwest::Error> for SendError {
+    fn from(source: reqwest::Error) -> Self {
+        Self {
+            sent: true,
+            status: None,
+            source,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct RetryPolicy {
@@ -42,17 +65,25 @@ impl RetryPolicy {
         &self,
         method: &Method,
         build: impl Fn() -> RequestBuilder,
-    ) -> Result<(StatusCode, Vec<u8>), reqwest::Error> {
+    ) -> Result<Answer, SendError> {
         let mut attempt = 0;
         loop {
-            let result = match build().send().await {
+            // Built separately because reqwest also reports a redirect to an
+            // unsupported URL, which follows a sent request, as a builder error.
+            let (client, request) = build().build_split();
+            let request = request.map_err(|source| SendError {
+                sent: false,
+                status: None,
+                source,
+            })?;
+            let result = match client.execute(request).await {
                 Ok(response) => read(response).await,
-                Err(error) => Err(error),
+                Err(error) => Err(error.into()),
             };
             let status = match &result {
-                Ok((status, _)) if status.is_success() => return result,
-                Ok((status, _)) => Some(*status),
-                Err(error) if error.is_builder() => return result,
+                Ok((status, ..)) if status.is_success() => return result,
+                Ok((status, ..)) => Some(*status),
+                Err(error) if error.source.is_builder() => return result,
                 Err(_) => None,
             };
             if !self.should_retry(method, status, attempt) {
@@ -73,20 +104,15 @@ impl RetryPolicy {
     }
 }
 
-async fn read(response: Response) -> Result<(StatusCode, Vec<u8>), reqwest::Error> {
+pub(crate) async fn read(mut response: Response) -> Result<Answer, SendError> {
     let status = response.status();
-    Ok((status, response.bytes().await?.to_vec()))
-}
-
-/// Extracts Keez's `Message`, falling back to the raw body and then the status.
-pub(crate) fn error_message(status: StatusCode, body: &[u8]) -> String {
-    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(body) {
-        if let Some(message) = json.get("Message").and_then(|m| m.as_str()) {
-            return message.to_owned();
-        }
-    }
-    match String::from_utf8_lossy(body).trim() {
-        "" => status.to_string(),
-        text => text.to_owned(),
+    let headers = std::mem::take(response.headers_mut());
+    match response.bytes().await {
+        Ok(body) => Ok((status, headers, body.into())),
+        Err(source) => Err(SendError {
+            sent: true,
+            status: Some(status),
+            source,
+        }),
     }
 }
