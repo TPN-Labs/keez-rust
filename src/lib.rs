@@ -20,6 +20,7 @@ mod http;
 mod invoices;
 mod items;
 mod list;
+mod nomenclature;
 mod number;
 mod types;
 mod validate;
@@ -36,6 +37,7 @@ pub use items::{
     PatchItemRequest, UpdateItemRequest,
 };
 pub use list::Page;
+pub use nomenclature::{MeasureUnitResponse, NomenclatureClient, PaymentTypeResponse};
 pub use rust_decimal::Decimal;
 pub use types::{InvoiceStatus, ItemCategory, MeasureUnit, PaymentType};
 
