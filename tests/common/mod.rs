@@ -4,7 +4,11 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
-use keez_invoicing::{Environment, KeezClient, KeezClientBuilder};
+use keez_invoicing::{
+    Environment, InvoiceLineItem, InvoiceRequestV2, KeezClient, KeezClientBuilder, Partner,
+    PaymentType,
+};
+use rust_decimal::dec;
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -35,6 +39,45 @@ pub async fn setup() -> (MockServer, KeezClient) {
     mock_token(&server, 3600).await;
     let client = builder(&server).build().unwrap();
     (server, client)
+}
+
+pub fn partner() -> Partner {
+    Partner {
+        is_legal_person: true,
+        partner_name: "DIGITAL KEEZ SRL".into(),
+        identification_number: Some("37888790".into()),
+        country_code: Some("RO".into()),
+        ..Default::default()
+    }
+}
+
+/// One piece of 100 RON plus 21% VAT.
+pub fn line() -> InvoiceLineItem {
+    InvoiceLineItem {
+        item_external_id: "item".into(),
+        quantity: dec!(1),
+        unit_price: dec!(100),
+        vat_percent: dec!(21),
+        original_net_amount: dec!(100),
+        original_vat_amount: dec!(21),
+        net_amount: dec!(100),
+        vat_amount: dec!(21),
+        gross_amount: dec!(121),
+        ..Default::default()
+    }
+}
+
+/// An invoice that is valid if its lines are.
+pub fn invoice(items: Vec<InvoiceLineItem>) -> InvoiceRequestV2 {
+    InvoiceRequestV2::new(
+        "SERIE",
+        20260328,
+        20260328,
+        "RON",
+        PaymentType::BankTransfer,
+        partner(),
+        items,
+    )
 }
 
 /// Answers `verb` requests to `route` (relative to the API root).

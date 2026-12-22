@@ -1,4 +1,3 @@
-use chrono::Datelike;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -11,13 +10,17 @@ use crate::{MeasureUnit, PaymentType, number};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Partner {
+    /// Identifier of a partner that already exists in Keez, which rejects one it does not
+    /// know. The API does not return these identifiers. See [`InvoicePartner::existing`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_id: Option<String>,
     /// `true` for a company, `false` for an individual.
     pub is_legal_person: bool,
     /// Name of the company or individual.
     pub partner_name: String,
     /// CUI without the `RO` prefix (companies) or CNP (individuals).
     ///
-    /// Individuals need either this or `address_details`.
+    /// Keep the country code of a foreign company, e.g. `FR12345678901`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub identification_number: Option<String>,
     /// Trade register number, for companies.
@@ -41,9 +44,65 @@ pub struct Partner {
     /// City name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub city_name: Option<String>,
-    /// Street address.
+    /// Street address. Required for individuals, unless `external_id` is set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub address_details: Option<String>,
+}
+
+/// A partner that already exists in Keez, which needs no other details.
+///
+/// Keez rejects an identifier it does not know, and the API does not return partner
+/// identifiers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartnerReference {
+    /// Identifier of the partner in Keez.
+    pub external_id: String,
+}
+
+/// The customer on an [`InvoiceRequestV2`]: an existing partner, or the details of one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+// An invoice has one partner, so boxing it would save nothing worth the inconvenience.
+#[allow(clippy::large_enum_variant)]
+pub enum InvoicePartner {
+    /// A partner that already exists in Keez.
+    Reference(PartnerReference),
+    /// The details of the partner.
+    Details(Partner),
+}
+
+impl InvoicePartner {
+    /// The partner with this identifier in Keez. See [`PartnerReference`].
+    pub fn existing(id: impl Into<String>) -> Self {
+        Self::Reference(PartnerReference {
+            external_id: id.into(),
+        })
+    }
+}
+
+impl From<Partner> for InvoicePartner {
+    fn from(partner: Partner) -> Self {
+        Self::Details(partner)
+    }
+}
+
+impl From<PartnerReference> for InvoicePartner {
+    fn from(partner: PartnerReference) -> Self {
+        Self::Reference(partner)
+    }
+}
+
+/// The invoice that a storno invoice reverses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvoiceStorno {
+    /// Series of the reversed invoice.
+    pub series: String,
+    /// Number of the reversed invoice.
+    pub number: u64,
+    /// Date of the reversed invoice, as `YYYYMMDD`.
+    pub date: u32,
 }
 
 /// How a discount is expressed.
@@ -57,8 +116,8 @@ pub enum DiscountType {
 
 /// A line of an [`InvoiceRequestV2`].
 ///
-/// Amounts are in RON. On a foreign currency invoice, also fill in the
-/// `*_currency` fields with the amounts in the invoice's currency.
+/// The amounts are rounded to 2 decimals, half away from zero, when they are sent. The
+/// `*_currency` fields are not sent yet.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InvoiceLineItem {
@@ -126,7 +185,7 @@ pub struct InvoiceLineItem {
         serialize_with = "number::option::serialize"
     )]
     pub discount_gross_value: Option<Decimal>,
-    /// Unit price in the invoice's currency. Defaults to `unit_price` on RON invoices.
+    /// Unit price in the invoice's currency.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
@@ -190,13 +249,34 @@ pub struct InvoiceLineItem {
 
 /// An invoice with any number of lines.
 ///
-/// The invoice's totals are computed by adding up its lines.
+/// The invoice's totals are computed by adding up its lines. Start from
+/// [`InvoiceRequestV2::new`] and set the optional fields you need:
+///
+/// ```
+/// use keez_invoicing::{InvoicePartner, InvoiceRequestV2, PaymentType};
+///
+/// let invoice = InvoiceRequestV2 {
+///     comments: Some("Thank you!".into()),
+///     ..InvoiceRequestV2::new(
+///         "INV",
+///         20260101,
+///         20260115,
+///         "RON",
+///         PaymentType::BankTransfer,
+///         InvoicePartner::existing("KEEZ_PARTNER_ID"),
+///         vec![/* lines */],
+///     )
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct InvoiceRequestV2 {
     /// Invoice series, without spaces.
     pub series: String,
-    /// Invoice number. Only needed for the first invoice of a series; Keez
-    /// assigns the following ones.
+    /// Invoice number. Defaults to the next number of the series.
+    ///
+    /// Set it to make [`create`](crate::InvoiceClient::create) safe to repeat, because Keez
+    /// rejects a number already used in the series. An update without it keeps the current
+    /// number.
     pub number: Option<u64>,
     /// Invoice date, as `YYYYMMDD`.
     pub document_date: u32,
@@ -209,108 +289,62 @@ pub struct InvoiceRequestV2 {
     /// How the invoice is paid.
     pub payment_type: PaymentType,
     /// The customer.
-    pub partner: Partner,
+    pub partner: InvoicePartner,
     /// Invoice lines.
     pub items: Vec<InvoiceLineItem>,
     /// Whether VAT is due on collection (TVA la încasare).
     pub vat_on_collection: bool,
     /// Comments shown on the invoice.
     pub comments: Option<String>,
+    /// The invoice that this one reverses.
+    ///
+    /// The quantities and amounts of a storno invoice are negative, but its unit prices stay
+    /// positive. Set this again on every update: an update without it removes the reference,
+    /// and a fetched invoice lacks it.
+    pub storno: Option<InvoiceStorno>,
+    /// Whether the place of supply is in Romania. An update without it clears it.
+    pub supplier_location: Option<bool>,
+    /// Marks a discount on the whole invoice.
+    ///
+    /// Keez then requires every line to carry the same discount settings, along with its own
+    /// discount values.
+    pub discount_type: Option<DiscountType>,
+    /// Percentage of the invoice-wide discount. Required for [`DiscountType::Percent`].
+    pub discount_percent: Option<Decimal>,
+    /// Whether discounts apply to the net rather than the gross value. Defaults to the value
+    /// that the discounted lines share.
+    pub discount_value_on_net: Option<bool>,
 }
 
-/// A single-item invoice, kept for parity with `keez-node`.
-///
-/// Prefer [`InvoiceRequestV2`], which supports multiple lines, discounts and
-/// foreign currencies.
-#[derive(Debug, Clone, PartialEq)]
-pub struct InvoiceRequest {
-    /// Invoice series, without spaces.
-    pub series: String,
-    /// Invoice date, as `YYYYMMDD`. Defaults to today.
-    pub document_date: Option<u32>,
-    /// Due date, as `YYYYMMDD`. Defaults to today.
-    pub due_date: Option<u32>,
-    /// ISO 4217 currency code, e.g. `RON`.
-    pub currency_code: String,
-    /// How the invoice is paid.
-    pub payment_type: PaymentType,
-    /// The customer.
-    pub partner: Partner,
-    /// External ID of the item.
-    pub item_id: String,
-    /// Unit of measure. Defaults to [`MeasureUnit::Piece`].
-    pub measure_unit_id: Option<MeasureUnit>,
-    /// Quantity. Defaults to 1.
-    pub quantity: Option<Decimal>,
-    /// Unit price.
-    pub unit_price: Decimal,
-    /// Unit price in the invoice's currency. Defaults to `unit_price`.
-    pub unit_price_currency: Option<Decimal>,
-    /// VAT percentage.
-    pub vat_percent: Decimal,
-    /// Net amount before discount.
-    pub original_net_amount: Decimal,
-    /// VAT amount before discount.
-    pub original_vat_amount: Decimal,
-    /// Net amount.
-    pub net_amount: Decimal,
-    /// VAT amount.
-    pub vat_amount: Decimal,
-    /// Gross amount.
-    pub gross_amount: Decimal,
-    /// Excise amount. Defaults to 0.
-    pub excise_amount: Option<Decimal>,
-    /// Whether VAT is due on collection (TVA la încasare).
-    pub vat_on_collection: bool,
-}
-
-fn today() -> u32 {
-    let today = chrono::Local::now().date_naive();
-    today.year().unsigned_abs() * 10_000 + today.month() * 100 + today.day()
-}
-
-impl From<&InvoiceRequest> for InvoiceRequestV2 {
-    fn from(invoice: &InvoiceRequest) -> Self {
-        let excise_amount = invoice.excise_amount.unwrap_or_default();
+impl InvoiceRequestV2 {
+    /// An invoice without any of the optional fields.
+    pub fn new(
+        series: impl Into<String>,
+        document_date: u32,
+        due_date: u32,
+        currency_code: impl Into<String>,
+        payment_type: PaymentType,
+        partner: impl Into<InvoicePartner>,
+        items: Vec<InvoiceLineItem>,
+    ) -> Self {
         Self {
-            series: invoice.series.clone(),
+            series: series.into(),
             number: None,
-            document_date: invoice.document_date.unwrap_or_else(today),
-            due_date: invoice.due_date.unwrap_or_else(today),
-            currency_code: invoice.currency_code.clone(),
+            document_date,
+            due_date,
+            currency_code: currency_code.into(),
             exchange_rate: None,
-            payment_type: invoice.payment_type,
-            partner: invoice.partner.clone(),
-            items: vec![InvoiceLineItem {
-                item_external_id: invoice.item_id.clone(),
-                measure_unit_id: invoice.measure_unit_id.unwrap_or_default(),
-                quantity: invoice.quantity.unwrap_or(Decimal::ONE),
-                unit_price: invoice.unit_price,
-                unit_price_currency: invoice.unit_price_currency.or(Some(invoice.unit_price)),
-                vat_percent: invoice.vat_percent,
-                original_net_amount: invoice.original_net_amount,
-                original_net_amount_currency: Some(invoice.original_net_amount),
-                original_vat_amount: invoice.original_vat_amount,
-                original_vat_amount_currency: Some(invoice.original_vat_amount),
-                net_amount: invoice.net_amount,
-                net_amount_currency: Some(invoice.net_amount),
-                vat_amount: invoice.vat_amount,
-                vat_amount_currency: Some(invoice.vat_amount),
-                gross_amount: invoice.gross_amount,
-                gross_amount_currency: Some(invoice.gross_amount),
-                excise_amount,
-                excise_amount_currency: Some(excise_amount),
-                ..Default::default()
-            }],
-            vat_on_collection: invoice.vat_on_collection,
+            payment_type,
+            partner: partner.into(),
+            items,
+            vat_on_collection: false,
             comments: None,
+            storno: None,
+            supplier_location: None,
+            discount_type: None,
+            discount_percent: None,
+            discount_value_on_net: None,
         }
-    }
-}
-
-impl From<&InvoiceRequestV2> for InvoiceRequestV2 {
-    fn from(invoice: &InvoiceRequestV2) -> Self {
-        invoice.clone()
     }
 }
 
