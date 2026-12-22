@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde_json::Value;
 use tracing::{debug, error};
 
 use crate::KeezClient;
@@ -15,7 +15,6 @@ pub(crate) struct Token {
     refresh_at: Instant,
 }
 
-#[derive(Deserialize)]
 struct TokenResponse {
     access_token: String,
     expires_in: u64,
@@ -65,9 +64,11 @@ impl KeezClient {
                 source: None,
             });
         }
-        let token: TokenResponse = serde_json::from_slice(&body).map_err(|_| Error::Auth {
-            // The JSON error is left out on purpose: it may quote a usable token.
-            message: format!("Unexpected token response (HTTP {})", status.as_u16()),
+        let token = parse_token(&body).map_err(|problem| Error::Auth {
+            message: format!(
+                "Unexpected token response: {problem} (HTTP {})",
+                status.as_u16()
+            ),
             status: Some(status),
             source: None,
         })?;
@@ -77,4 +78,19 @@ impl KeezClient {
             refresh_at: requested_at + lifetime,
         })
     }
+}
+
+/// Names the bad field without its value, and without the JSON error, because
+/// either could reveal a usable token.
+fn parse_token(body: &[u8]) -> Result<TokenResponse, &'static str> {
+    let json: Value = serde_json::from_slice(body).unwrap_or_default();
+    Ok(TokenResponse {
+        access_token: json["access_token"]
+            .as_str()
+            .ok_or("access_token is missing or not a string")?
+            .to_owned(),
+        expires_in: json["expires_in"]
+            .as_u64()
+            .ok_or("expires_in is missing or not a whole number")?,
+    })
 }

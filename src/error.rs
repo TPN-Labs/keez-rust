@@ -142,9 +142,9 @@ impl ApiError {
         body: &[u8],
     ) -> Self {
         let message = format!("{failure}: {}", answer_reason(status, body));
+        let decoded = body_text(body);
         // Proxies in front of Keez answer with other bodies, so no field is certain.
-        let body: Value = serde_json::from_slice(body)
-            .unwrap_or_else(|_| String::from_utf8_lossy(body).into_owned().into());
+        let body: Value = serde_json::from_str(&decoded).unwrap_or_else(|_| decoded.into());
         Self {
             operation,
             message,
@@ -193,13 +193,32 @@ fn detail(entry: &Value) -> Option<ErrorDetail> {
     (code.is_some() || message.is_some()).then_some(ErrorDetail { code, message })
 }
 
+/// The error followed by its causes, which reqwest leaves out of its own text.
+pub(crate) fn with_causes(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        text.push_str(&format!(": {error}"));
+        cause = error.source();
+    }
+    text
+}
+
+/// Decodes a body leniently: JSON with a byte order mark or an invalid character
+/// would otherwise not be parsed at all.
+fn body_text(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    text.trim_start_matches('\u{feff}').to_owned()
+}
+
 /// Why Keez rejected a request: its `Message` and `errors`, else the body, else the status.
 pub(crate) fn answer_reason(status: StatusCode, body: &[u8]) -> String {
-    let json: Value = serde_json::from_slice(body).unwrap_or_default();
+    let text = body_text(body);
+    let json: Value = serde_json::from_str(&text).unwrap_or_default();
     if let Some(message) = json["Message"].as_str().filter(|m| !m.trim().is_empty()) {
         return message_with_details(message, entries(&json));
     }
-    match String::from_utf8_lossy(body).trim() {
+    match text.trim() {
         "" | "{}" | "[]" | "null" => status.to_string(),
         text => text.to_owned(),
     }

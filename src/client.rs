@@ -10,7 +10,7 @@ use tokio::sync::Mutex;
 use tracing::error;
 
 use crate::auth::Token;
-use crate::error::{ApiError, Error};
+use crate::error::{ApiError, Error, with_causes};
 use crate::http::{REQUEST_TIMEOUT, RetryPolicy, SendError};
 use crate::validate::{Problems, path_id};
 use crate::{InvoiceClient, ItemClient};
@@ -314,19 +314,20 @@ impl Request<'_> {
                 status,
                 &body,
             ))),
-            Err(SendError { status, source }) => {
-                let message = format!("{}: {source}", operation.failure);
-                if source.is_builder() {
-                    Error::Api(Box::new(ApiError::not_sent(operation.name, message)))
-                } else {
-                    Error::Network {
-                        operation: operation.name,
-                        message,
-                        status,
-                        source,
-                    }
-                }
+            Err(SendError {
+                sent: false,
+                source,
+                ..
+            }) => {
+                let message = format!("{}: {}", operation.failure, with_causes(&source));
+                Error::Api(Box::new(ApiError::not_sent(operation.name, message)))
             }
+            Err(SendError { status, source, .. }) => Error::Network {
+                operation: operation.name,
+                message: format!("{}: {source}", operation.failure),
+                status,
+                source,
+            },
         };
         error!("{error}");
         Err(error)

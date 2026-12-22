@@ -100,7 +100,7 @@ pub fn cut_off_server(response: &'static str) -> String {
 
 /// Reads a whole request, since closing a connection with unread data can
 /// discard the answer, and returns its first line.
-fn read_request(stream: &TcpStream) -> String {
+pub fn read_request(stream: &TcpStream) -> String {
     let mut reader = BufReader::new(stream);
     let mut request_line = String::new();
     reader.read_line(&mut request_line).unwrap();

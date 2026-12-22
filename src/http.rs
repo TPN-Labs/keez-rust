@@ -12,6 +12,8 @@ pub(crate) type Answer = (StatusCode, HeaderMap, Vec<u8>);
 
 /// Why there is no complete response.
 pub(crate) struct SendError {
+    /// Whether Keez may have received the request.
+    pub sent: bool,
     /// Set if the connection was lost after the status had arrived.
     pub status: Option<StatusCode>,
     pub source: reqwest::Error,
@@ -20,6 +22,7 @@ pub(crate) struct SendError {
 impl From<reqwest::Error> for SendError {
     fn from(source: reqwest::Error) -> Self {
         Self {
+            sent: true,
             status: None,
             source,
         }
@@ -65,7 +68,15 @@ impl RetryPolicy {
     ) -> Result<Answer, SendError> {
         let mut attempt = 0;
         loop {
-            let result = match build().send().await {
+            // Built separately because reqwest also reports a redirect to an
+            // unsupported URL, which follows a sent request, as a builder error.
+            let (client, request) = build().build_split();
+            let request = request.map_err(|source| SendError {
+                sent: false,
+                status: None,
+                source,
+            })?;
+            let result = match client.execute(request).await {
                 Ok(response) => read(response).await,
                 Err(error) => Err(error.into()),
             };
@@ -99,6 +110,7 @@ pub(crate) async fn read(mut response: Response) -> Result<Answer, SendError> {
     match response.bytes().await {
         Ok(body) => Ok((status, headers, body.into())),
         Err(source) => Err(SendError {
+            sent: true,
             status: Some(status),
             source,
         }),

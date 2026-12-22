@@ -415,12 +415,12 @@ async fn token_errors_do_not_reveal_credentials() {
         (
             200,
             r#""the-token""#,
-            "Unexpected token response (HTTP 200)",
+            "Unexpected token response: access_token is missing or not a string (HTTP 200)",
         ),
         (
             200,
-            r#"{"access_token":"the-token"}"#,
-            "Unexpected token response (HTTP 200)",
+            r#"{"access_token":"the-token","expires_in":"3600"}"#,
+            "Unexpected token response: expires_in is missing or not a whole number (HTTP 200)",
         ),
     ] {
         let server = MockServer::start().await;
@@ -443,10 +443,13 @@ async fn token_errors_do_not_reveal_credentials() {
 
 #[tokio::test]
 async fn a_token_request_without_an_answer_does_not_reveal_the_secret() {
-    // Nothing listens on a port that was just released.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            read_request(&stream.unwrap());
+        }
+    });
     let client = KeezClient::builder("app-id", "client-eid", "s3cret", Environment::Staging)
         .base_url(url)
         .build()
@@ -499,7 +502,43 @@ async fn a_token_that_cannot_be_sent_is_an_api_error_without_a_status() {
     };
     assert_eq!(api_error.operation, "items.get_all");
     assert_eq!(api_error.status, None);
+    assert_eq!(
+        api_error.message,
+        "Failed to get all items: builder error: failed to parse header value"
+    );
     assert_eq!(api_error.response_body, None);
     assert!(api_requests(&server).await.is_empty());
     assert_no_credentials(&error, &error.to_string());
+}
+
+/// Keez got the request, so it must not pass for one that was never sent.
+#[tokio::test]
+async fn a_redirect_that_cannot_be_followed_is_a_network_error() {
+    let redirect = ResponseTemplate::new(302).insert_header("Location", "keezapp://login");
+    let (server, client) = answering(redirect).await;
+    let error = client.invoices().create(&invoice()).await.unwrap_err();
+    assert!(matches!(error, Error::Network { .. }), "{error:?}");
+    assert_eq!(api_requests(&server).await.len(), 1);
+}
+
+#[tokio::test]
+async fn error_bodies_are_read_despite_encoding_problems() {
+    for (body, message) in [
+        (
+            &b"\xef\xbb\xbf{\"Code\":\"400\",\"Message\":\"Seria nu exista\"}"[..],
+            "Failed to create invoice: Seria nu exista",
+        ),
+        (
+            &b"{\"Code\":\"400\",\"Message\":\"Seria nu exist\xe3\"}"[..],
+            "Failed to create invoice: Seria nu exist\u{fffd}",
+        ),
+    ] {
+        let (_server, client) = answering(ResponseTemplate::new(400).set_body_bytes(body)).await;
+        let error = client.invoices().create(&invoice()).await.unwrap_err();
+        assert_eq!(error.to_string(), message);
+        let Error::Api(error) = error else {
+            panic!("{error:?}")
+        };
+        assert_eq!(error.code.as_deref(), Some("400"));
+    }
 }
