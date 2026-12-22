@@ -1,0 +1,16 @@
+name: Auto Author Assign
+
+# pull_request_target runs with write access on pull requests from forks.
+# Never check out or run the pull request's code here.
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  assign-author:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: toshimaru/auto-author-assign@v3.1.1
