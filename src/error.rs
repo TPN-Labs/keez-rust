@@ -1,6 +1,9 @@
 use reqwest::StatusCode;
 use serde_json::Value;
 
+/// Characters of an unusable body that are shown in the error message.
+const MAX_SHOWN_BODY: usize = 200;
+
 /// Errors returned by the client.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -25,7 +28,8 @@ pub enum Error {
         source: Option<reqwest::Error>,
     },
 
-    /// Keez rejected a request, or the request could not be sent at all.
+    /// Keez rejected a request, the request could not be sent at all, or a PDF
+    /// download was answered with something else.
     #[error(transparent)]
     Api(Box<ApiError>),
 
@@ -100,7 +104,7 @@ impl Error {
     }
 }
 
-/// A request that Keez rejected.
+/// A request that Keez rejected or did not answer with what was asked for.
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
 #[non_exhaustive]
@@ -119,7 +123,7 @@ pub struct ApiError {
     pub moment: Option<String>,
     /// `errors` of the Keez error, without entries that have neither a code nor a message.
     pub details: Vec<ErrorDetail>,
-    /// The whole body of the response: parsed if it is JSON, else its text.
+    /// The whole body of an error response: parsed if it is JSON, else its text.
     pub response_body: Option<Value>,
 }
 
@@ -168,6 +172,27 @@ impl ApiError {
             moment: None,
             details: Vec::new(),
             response_body: None,
+        }
+    }
+
+    /// For a successful answer whose body cannot be used. The message shows only
+    /// the start of the body, which can be long.
+    pub(crate) fn unusable_body(
+        operation: &'static str,
+        problem: String,
+        status: StatusCode,
+        body: &[u8],
+    ) -> Self {
+        let body = body_text(body);
+        let shown = match body.char_indices().nth(MAX_SHOWN_BODY) {
+            Some((end, _)) => format!("{}...", &body[..end]),
+            None if body.is_empty() => "(empty body)".to_owned(),
+            None => body,
+        };
+        let message = format!("{problem} (HTTP {}): {shown}", status.as_u16());
+        Self {
+            status: Some(status),
+            ..Self::not_sent(operation, message)
         }
     }
 }

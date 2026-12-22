@@ -28,7 +28,7 @@ pub use client::{Environment, KeezClient, KeezClientBuilder};
 pub use error::{ApiError, Error, ErrorDetail};
 pub use invoices::{
     AllInvoicesResponse, DiscountType, InvoiceClient, InvoiceFilterParams, InvoiceItem,
-    InvoiceLineItem, InvoiceRequest, InvoiceRequestV2, InvoiceResponse, Partner,
+    InvoiceLineItem, InvoicePdfFile, InvoiceRequest, InvoiceRequestV2, InvoiceResponse, Partner,
     SendInvoiceEmailParams, ShortInvoiceResponse,
 };
 pub use items::{

@@ -764,6 +764,7 @@ name = "keez-invoicing"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "percent-encoding",
  "reqwest",
  "rust_decimal",
  "serde",
