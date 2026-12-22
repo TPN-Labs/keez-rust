@@ -13,6 +13,7 @@
 
 #![warn(missing_docs)]
 
+mod auth;
 mod client;
 mod error;
 mod http;

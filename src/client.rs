@@ -1,19 +1,17 @@
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use reqwest::{Method, RequestBuilder, Url};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
-use tracing::{debug, error};
+use tracing::error;
 
+use crate::auth::Token;
 use crate::error::Error;
 use crate::http::{REQUEST_TIMEOUT, RetryPolicy, error_message};
 use crate::{InvoiceClient, ItemClient};
-
-/// Tokens are refreshed this long before they actually expire.
-const TOKEN_EXPIRY_BUFFER: Duration = Duration::from_secs(5 * 60);
 
 /// Keez environment to talk to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,25 +109,14 @@ impl fmt::Debug for KeezClientBuilder {
     }
 }
 
-struct Inner {
-    application_id: String,
-    client_eid: String,
-    secret: String,
-    base_url: Url,
-    retry: RetryPolicy,
-    http: reqwest::Client,
-    token: Mutex<Option<Token>>,
-}
-
-struct Token {
-    value: String,
-    refresh_at: Instant,
-}
-
-#[derive(Deserialize)]
-struct TokenResponse {
-    access_token: String,
-    expires_in: u64,
+pub(crate) struct Inner {
+    pub application_id: String,
+    pub client_eid: String,
+    pub secret: String,
+    pub base_url: Url,
+    pub retry: RetryPolicy,
+    pub http: reqwest::Client,
+    pub token: Mutex<Option<Token>>,
 }
 
 /// Client for the Keez API.
@@ -138,7 +125,7 @@ struct TokenResponse {
 /// share the same connection pool and token.
 #[derive(Clone)]
 pub struct KeezClient {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 impl fmt::Debug for KeezClient {
@@ -192,7 +179,7 @@ impl KeezClient {
         ItemClient { client: self }
     }
 
-    fn url(&self, segments: &[&str]) -> Url {
+    pub(crate) fn url(&self, segments: &[&str]) -> Url {
         let mut url = self.inner.base_url.clone();
         url.path_segments_mut()
             .expect("base URL is checked when the client is built")
@@ -229,61 +216,6 @@ impl KeezClient {
         let mut segments = vec![self.inner.client_eid.as_str()];
         segments.extend(path);
         self.request(operation, method, &segments)
-    }
-
-    async fn token(&self) -> Result<String, Error> {
-        // Held across the refresh so that concurrent callers share a single one.
-        let mut token = self.inner.token.lock().await;
-        if let Some(token) = token.as_ref().filter(|t| Instant::now() < t.refresh_at) {
-            return Ok(token.value.clone());
-        }
-        debug!("Keez token missing or expiring, refreshing");
-        let fresh = self.fetch_token().await.inspect_err(|e| error!("{e}"))?;
-        Ok(token.insert(fresh).value.clone())
-    }
-
-    async fn fetch_token(&self) -> Result<Token, Error> {
-        let transport_error = |e: reqwest::Error| Error::Auth {
-            message: e.to_string(),
-            status: None,
-            source: Some(e),
-        };
-        let requested_at = Instant::now();
-        let response = self
-            .inner
-            .http
-            .post(self.url(&["idp", "connect", "token"]))
-            .form(&[
-                (
-                    "client_id",
-                    format!("app{}", self.inner.application_id).as_str(),
-                ),
-                ("client_secret", &self.inner.secret),
-                ("grant_type", "client_credentials"),
-                ("scope", "public-api"),
-            ])
-            .send()
-            .await
-            .map_err(transport_error)?;
-        let status = response.status();
-        let body = response.bytes().await.map_err(transport_error)?;
-        if !status.is_success() {
-            return Err(Error::Auth {
-                message: error_message(status, &body),
-                status: Some(status),
-                source: None,
-            });
-        }
-        let token: TokenResponse =
-            serde_json::from_slice(&body).map_err(|source| Error::Decode {
-                operation: "authenticate",
-                source,
-            })?;
-        let lifetime = Duration::from_secs(token.expires_in).saturating_sub(TOKEN_EXPIRY_BUFFER);
-        Ok(Token {
-            value: token.access_token,
-            refresh_at: requested_at + lifetime,
-        })
     }
 }
 

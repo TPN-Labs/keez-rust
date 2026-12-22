@@ -1,0 +1,80 @@
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use tracing::{debug, error};
+
+use crate::KeezClient;
+use crate::error::Error;
+use crate::http::error_message;
+
+/// Tokens are refreshed this long before they actually expire.
+const TOKEN_EXPIRY_BUFFER: Duration = Duration::from_secs(5 * 60);
+
+pub(crate) struct Token {
+    value: String,
+    refresh_at: Instant,
+}
+
+#[derive(Deserialize)]
+struct TokenResponse {
+    access_token: String,
+    expires_in: u64,
+}
+
+impl KeezClient {
+    /// Returns a valid access token, requesting one if needed.
+    pub(crate) async fn token(&self) -> Result<String, Error> {
+        // Held across the refresh so that concurrent callers share a single one.
+        let mut token = self.inner.token.lock().await;
+        if let Some(token) = token.as_ref().filter(|t| Instant::now() < t.refresh_at) {
+            return Ok(token.value.clone());
+        }
+        debug!("Keez token missing or expiring, refreshing");
+        let fresh = self.fetch_token().await.inspect_err(|e| error!("{e}"))?;
+        Ok(token.insert(fresh).value.clone())
+    }
+
+    async fn fetch_token(&self) -> Result<Token, Error> {
+        let transport_error = |e: reqwest::Error| Error::Auth {
+            message: e.to_string(),
+            status: None,
+            source: Some(e),
+        };
+        let requested_at = Instant::now();
+        let response = self
+            .inner
+            .http
+            .post(self.url(&["idp", "connect", "token"]))
+            .form(&[
+                (
+                    "client_id",
+                    format!("app{}", self.inner.application_id).as_str(),
+                ),
+                ("client_secret", &self.inner.secret),
+                ("grant_type", "client_credentials"),
+                ("scope", "public-api"),
+            ])
+            .send()
+            .await
+            .map_err(transport_error)?;
+        let status = response.status();
+        let body = response.bytes().await.map_err(transport_error)?;
+        if !status.is_success() {
+            return Err(Error::Auth {
+                message: error_message(status, &body),
+                status: Some(status),
+                source: None,
+            });
+        }
+        let token: TokenResponse =
+            serde_json::from_slice(&body).map_err(|source| Error::Decode {
+                operation: "authenticate",
+                source,
+            })?;
+        let lifetime = Duration::from_secs(token.expires_in).saturating_sub(TOKEN_EXPIRY_BUFFER);
+        Ok(Token {
+            value: token.access_token,
+            refresh_at: requested_at + lifetime,
+        })
+    }
+}
