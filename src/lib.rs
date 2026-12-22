@@ -35,7 +35,7 @@ pub use items::{
 };
 pub use list::Page;
 pub use rust_decimal::Decimal;
-pub use types::{MeasureUnit, PaymentType};
+pub use types::{InvoiceStatus, ItemCategory, MeasureUnit, PaymentType};
 
 /// Compiles the README examples as doctests.
 #[cfg(doctest)]
