@@ -1,0 +1,32 @@
+[package]
+name = "keez-invoicing"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Async Rust client for the Keez invoicing API"
+authors = ["TPN LABS"]
+license = "BSD-3-Clause"
+repository = "https://github.com/TPN-Labs/keez-rust"
+documentation = "https://docs.rs/keez-invoicing"
+readme = "README.md"
+keywords = ["keez", "romania", "efactura", "invoicing"]
+categories = ["api-bindings"]
+exclude = [".github/"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+reqwest = { version = "0.13", features = ["form", "json", "query"] }
+rust_decimal = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["sync", "time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+rust_decimal = { version = "1", features = ["macros"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+wiremock = "0.6"
+
+[lints.rust]
+unsafe_code = "forbid"
