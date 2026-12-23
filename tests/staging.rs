@@ -14,7 +14,7 @@
 mod common;
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::time::{Duration, SystemTime};
 
@@ -44,7 +44,7 @@ macro_rules! fixture {
 #[tokio::test]
 #[ignore = "creates records on Keez staging, and needs credentials for it"]
 async fn items_and_invoices() {
-    let staging = Staging::start().await.unwrap_or_else(|e| panic!("{e}"));
+    let staging = Staging::connect().await.unwrap_or_else(|e| panic!("{e}"));
     let mut problems = Vec::new();
     macro_rules! run {
         ($($check:ident)*) => {
@@ -57,15 +57,19 @@ async fn items_and_invoices() {
             )*
         };
     }
-    run! {
-        item
-        ron_invoice
-        ron_invoice_priced_in_eur
-        invoice_with_a_discount
-        keez_drops_amounts_without_a_reference_currency
-        keez_rejects_a_natural_person_without_an_address
+    run! { create_item }
+    // The invoices need the item.
+    if problems.is_empty() {
+        run! {
+            item
+            ron_invoice
+            ron_invoice_priced_in_eur
+            invoice_with_a_discount
+            keez_drops_amounts_without_a_reference_currency
+            keez_rejects_a_natural_person_without_an_address
+        }
     }
-    problems.extend(clean_up(&staging.client, &staging.invoices.take(), &staging.item_id).await);
+    problems.extend(clean_up(&staging.client, &staging.run_id, &staging.created.take()).await);
     assert!(
         problems.is_empty(),
         "{} problems in run {}, which is part of the names of its records:\n{}",
@@ -101,6 +105,16 @@ async fn nomenclatures_match_the_enums() {
     check().await.unwrap_or_else(|e| panic!("{e}"));
 }
 
+/// What a run created on staging.
+///
+/// An ID is `None` until Keez answers. If that answer is lost, the record may exist nevertheless.
+#[derive(Default)]
+struct Created {
+    item: Option<String>,
+    /// The ID of the invoice in each series.
+    invoices: BTreeMap<String, Option<String>>,
+}
+
 /// The staging account, and what this run created in it.
 struct Staging {
     client: KeezClient,
@@ -109,14 +123,11 @@ struct Staging {
     /// Keez rejects in a series.
     run_id: String,
     today: u32,
-    item_id: String,
-    /// Every invoice that was created.
-    invoices: RefCell<Vec<String>>,
+    created: RefCell<Created>,
 }
 
 impl Staging {
-    /// Creates the item that the invoices need.
-    async fn start() -> Check<Self> {
+    async fn connect() -> Check<Self> {
         let [app_id, client_eid, secret] = credentials(|name| std::env::var(name).ok())?;
         let raw = RawClient::new(&app_id, &client_eid, &secret).await?;
         let client = KeezClient::new(app_id, client_eid, secret, Environment::Staging)
@@ -126,28 +137,44 @@ impl Staging {
             .expect("the clock is set")
             .as_secs();
         let today = DateTime::from_timestamp(now as i64, 0).expect("the clock is set");
-        let run_id = format!("{now:X}");
-        let item_id = client.items().create(&new_item(&run_id)).await;
-        let item_id = item_id.map_err(|e| describe(&e))?;
         Ok(Self {
             client,
             raw,
-            run_id,
+            run_id: format!("{now:X}"),
             // Not a fixed date: Keez does not validate an invoice in a closed fiscal month.
             today: today.year() as u32 * 10_000 + today.month() * 100 + today.day(),
-            item_id,
-            invoices: RefCell::default(),
+            created: RefCell::default(),
         })
+    }
+
+    async fn create_item(&self) -> Check {
+        let id = self.client.items().create(&new_item(&self.run_id)).await;
+        self.created.borrow_mut().item = Some(id.map_err(|e| describe(&e))?);
+        Ok(())
+    }
+
+    fn item_id(&self) -> String {
+        self.created.borrow().item.clone().unwrap_or_default()
+    }
+
+    /// To be called without an ID before an invoice is sent, and again once its ID is known.
+    fn track(&self, series: &str, id: Option<&str>) {
+        let id = id.map(str::to_owned);
+        self.created
+            .borrow_mut()
+            .invoices
+            .insert(series.to_owned(), id);
     }
 
     async fn item(&self) -> Check {
         let sent = new_item(&self.run_id);
         let code = sent.code.clone().unwrap_or_default();
+        let id = self.item_id();
         let items = self.client.items();
-        let item = items.get_by_id(&self.item_id).await;
+        let item = items.get_by_id(&id).await;
         let item = item.map_err(|e| describe(&e))?;
         expect(&[
-            ("external_id", item.external_id == self.item_id),
+            ("external_id", item.external_id == id),
             ("name", item.name == sent.name),
             ("code", item.code == sent.code),
             (
@@ -167,12 +194,9 @@ impl Staging {
         };
         let listed = items.get_all(Some(&filter)).await;
         let listed = listed.map_err(|e| describe(&e))?.data;
-        only_own(
-            listed.iter().map(|item| item.external_id.as_str()),
-            &self.item_id,
-        )?;
+        only_own(listed.iter().map(|item| item.external_id.as_str()), &id)?;
 
-        let raw = self.raw.get(&format!("items/{}", self.item_id), None).await;
+        let raw = self.raw.get(&format!("items/{id}"), None).await;
         compare_fields(fixture!("item"), &raw?)?;
         let filter = format!("code[eq]:{code}");
         let raw = self.raw.get("items", Some(&filter)).await;
@@ -308,11 +332,10 @@ impl Staging {
     /// `src/invoices/currency.rs`.
     async fn keez_drops_amounts_without_a_reference_currency(&self) -> Check {
         let body = self.body_that_the_crate_refuses("F");
-        let id = match self.raw.create_invoice(&body).await? {
+        let id = match self.create_raw(&self.series("F"), &body).await? {
             Ok(id) => id,
             Err((status, _)) => return Err(format!("Keez now rejects it (HTTP {status})")),
         };
-        self.invoices.borrow_mut().push(id.clone());
         let invoice = self.client.invoices().get_by_id(&id).await;
         let invoice = invoice.map_err(|e| describe(&e))?;
         expect(&[
@@ -332,22 +355,43 @@ impl Staging {
 
     /// Why the crate requires the address. If this fails, revisit `src/invoices/validate.rs`.
     ///
-    /// The other guard sends the same invoice with an address, which Keez accepts.
+    /// The other guard sends the same invoice with an address, which Keez accepts. Keez documents
+    /// a CNP as an alternative to the address, and rejects the two people with different codes.
     async fn keez_rejects_a_natural_person_without_an_address(&self) -> Check {
-        let mut body = self.body_that_the_crate_refuses("N");
-        body["partner"]
+        let mut foreign = self.body_that_the_crate_refuses("N");
+        foreign["partner"]
             .as_object_mut()
             .expect("the partner is an object")
             .remove("addressDetails");
-        match self.raw.create_invoice(&body).await? {
-            Ok(id) => {
-                self.invoices.borrow_mut().push(id);
-                Err("Keez now accepts it".to_owned())
+        let mut romanian = self.body_that_the_crate_refuses("P");
+        romanian["partner"] = json!({
+            "isLegalPerson": false,
+            "partnerName": format!("Contract test partner {}", self.run_id),
+            // Invented: it belongs to somebody born in 2099.
+            "identificationNumber": "5991231400014",
+            "countryCode": "RO",
+            "countryName": "Romania",
+            "countyCode": "RO-B",
+            "countyName": "Bucuresti",
+            "cityName": "Sector 1",
+        });
+        let mut problems = Vec::new();
+        for (suffix, person, body) in [
+            ("N", "a foreign person", foreign),
+            ("P", "a Romanian with a CNP", romanian),
+        ] {
+            match self.create_raw(&self.series(suffix), &body).await? {
+                Ok(_) => problems.push(format!("Keez now accepts {person}")),
+                Err((_, answer)) if names_the_address(&answer) => {}
+                Err((status, _)) => problems.push(format!(
+                    "Keez rejects {person} for another reason than the address (HTTP {status})"
+                )),
             }
-            Err((_, answer)) if names_the_address(&answer) => Ok(()),
-            Err((status, _)) => Err(format!(
-                "Keez rejects it for another reason than the address (HTTP {status})"
-            )),
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
         }
     }
 
@@ -367,7 +411,7 @@ impl Staging {
             "grossAmountCurrency": 121,
         });
         let mut line = json!({
-            "itemExternalId": self.item_id,
+            "itemExternalId": self.item_id(),
             "measureUnitId": 1,
             "quantity": 1,
             "unitPrice": 482,
@@ -413,7 +457,7 @@ impl Staging {
             document_date: self.today,
             due_date: self.today,
             ..common::invoice(vec![InvoiceLineItem {
-                item_external_id: self.item_id.clone(),
+                item_external_id: self.item_id(),
                 ..line
             }])
         }
@@ -422,8 +466,9 @@ impl Staging {
     /// Creates an invoice, and reads it back by its ID and in a filtered list.
     async fn create(&self, request: &InvoiceRequestV2) -> Check<(String, InvoiceResponse)> {
         let invoices = self.client.invoices();
+        self.track(&request.series, None);
         let id = invoices.create(request).await.map_err(|e| describe(&e))?;
-        self.invoices.borrow_mut().push(id.clone());
+        self.track(&request.series, Some(&id));
         let invoice = invoices.get_by_id(&id).await.map_err(|e| describe(&e))?;
         expect(&[
             ("series", invoice.series == request.series),
@@ -435,6 +480,20 @@ impl Staging {
         };
         self.only_lists(&filter, &id).await?;
         Ok((id, invoice))
+    }
+
+    /// Creates an invoice that the crate refuses to send. Returns its ID, or how Keez rejected it.
+    async fn create_raw(
+        &self,
+        series: &str,
+        body: &Value,
+    ) -> Check<Result<String, (StatusCode, Value)>> {
+        self.track(series, None);
+        let result = self.raw.create_invoice(body).await?;
+        if let Ok(id) = &result {
+            self.track(series, Some(id));
+        }
+        Ok(result)
     }
 
     async fn only_lists(&self, filter: &InvoiceFilterParams, id: &str) -> Check {
@@ -532,27 +591,71 @@ impl RawClient {
 }
 
 /// Runs every step, also after one fails, and returns all problems.
-async fn clean_up(client: &KeezClient, invoices: &[String], item_id: &str) -> Vec<String> {
+async fn clean_up(client: &KeezClient, run_id: &str, created: &Created) -> Vec<String> {
     let mut problems = Vec::new();
-    for id in invoices {
-        // Only drafts can be deleted, and only validated invoices can be canceled.
-        let Err(delete) = client.invoices().delete(id).await else {
-            continue;
+    for (series, id) in &created.invoices {
+        let ids = match id {
+            Some(id) => vec![id.clone()],
+            None => find_invoices(client, series).await.unwrap_or_else(|error| {
+                problems.push(format!("clean-up: {}", describe(&error)));
+                Vec::new()
+            }),
         };
-        if let Err(cancel) = client.invoices().cancel(id).await {
-            let (delete, cancel) = (describe(&delete), describe(&cancel));
-            problems.push(format!("clean-up: {delete}, then {cancel}"));
+        for id in ids {
+            // Only drafts can be deleted, and only validated invoices can be canceled.
+            let Err(delete) = client.invoices().delete(&id).await else {
+                continue;
+            };
+            if let Err(cancel) = client.invoices().cancel(&id).await {
+                let (delete, cancel) = (describe(&delete), describe(&cancel));
+                problems.push(format!("clean-up: {delete}, then {cancel}"));
+            }
         }
     }
+    let items = match &created.item {
+        Some(id) => vec![id.clone()],
+        None => find_items(client, run_id).await.unwrap_or_else(|error| {
+            problems.push(format!("clean-up: {}", describe(&error)));
+            Vec::new()
+        }),
+    };
     // Keez has no call that deletes an item.
     let inactive = PatchItemRequest {
         is_active: Some(false),
         ..Default::default()
     };
-    if let Err(error) = client.items().patch(item_id, &inactive).await {
-        problems.push(format!("clean-up: {}", describe(&error)));
+    for id in items {
+        if let Err(error) = client.items().patch(&id, &inactive).await {
+            problems.push(format!("clean-up: {}", describe(&error)));
+        }
     }
     problems
+}
+
+/// The IDs of the invoices in a series.
+///
+/// The series is compared again, so that a filter that Keez ignores cannot select the other
+/// invoices of the account for the clean-up.
+async fn find_invoices(client: &KeezClient, series: &str) -> Result<Vec<String>, Error> {
+    let filter = InvoiceFilterParams {
+        series: Some(series.to_owned()),
+        ..Default::default()
+    };
+    let rows = client.invoices().get_all(Some(&filter)).await?.data;
+    let own = rows.into_iter().filter(|row| row.series == series);
+    Ok(own.map(|row| row.external_id).collect())
+}
+
+/// Like [`find_invoices`], for the item of a run.
+async fn find_items(client: &KeezClient, run_id: &str) -> Result<Vec<String>, Error> {
+    let code = new_item(run_id).code;
+    let filter = ItemFilterParams {
+        code: code.clone(),
+        ..Default::default()
+    };
+    let rows = client.items().get_all(Some(&filter)).await?.data;
+    let own = rows.into_iter().filter(|item| item.code == code);
+    Ok(own.map(|item| item.external_id).collect())
 }
 
 /// `read` is how to get an environment variable. A blank one counts as missing.
@@ -761,15 +864,62 @@ mod offline {
         common::mock(&server, "DELETE", common::INVOICES, 400, private()).await;
         let cancel = format!("{}/canceled", common::INVOICES);
         common::mock(&server, "POST", &cancel, 400, private()).await;
-        let invoices = ["a".to_owned(), "b".to_owned()];
+        let created = Created {
+            item: Some("item".into()),
+            invoices: ["A", "B"]
+                .map(|s| (s.to_owned(), Some(s.to_owned())))
+                .into(),
+        };
         let invoice_problem = "clean-up: invoices.delete failed (HTTP 400), then \
                                invoices.cancel failed (HTTP 400)";
         assert_eq!(
-            clean_up(&client, &invoices, "item").await,
+            clean_up(&client, "RUN", &created).await,
             [
                 invoice_problem,
                 invoice_problem,
                 "clean-up: items.get_by_id failed (HTTP 404)"
+            ]
+        );
+    }
+
+    /// The answer to a create call can get lost after Keez has created the record.
+    #[tokio::test]
+    async fn clean_up_finds_records_without_a_known_id_but_only_those_of_the_run() {
+        let (server, client) = common::setup().await;
+        let invoice = |id: &str, series: &str| {
+            json!({"externalId": id, "series": series, "documentDate": 20260101,
+                   "status": "Draft", "currencyCode": "RON"})
+        };
+        // As if Keez ignored the filters.
+        let invoices = json!({"data": [invoice("own", "S"), invoice("other", "INV")]});
+        common::mock(&server, "GET", common::INVOICES, 200, invoices).await;
+        let items = json!([
+            {"externalId": "own", "name": "a", "code": "CT_RUN"},
+            {"externalId": "other", "name": "b", "code": "X"},
+        ]);
+        common::mock(&server, "GET", "/client-eid/items", 200, items).await;
+        let item = json!({"externalId": "own", "name": "a", "measureUnitId": 1});
+        common::mock(&server, "GET", "/client-eid/items/own", 200, item).await;
+        common::mock(&server, "PATCH", "/client-eid/items/own", 200, json!({})).await;
+        common::mock(&server, "DELETE", common::INVOICES, 200, json!({})).await;
+
+        let created = Created {
+            item: None,
+            invoices: [("S".to_owned(), None)].into(),
+        };
+        assert!(clean_up(&client, "RUN", &created).await.is_empty());
+
+        let requests = common::api_requests(&server).await;
+        let changes: Vec<_> = requests
+            .iter()
+            .filter(|request| request.method.as_str() != "GET")
+            .map(|request| (request.method.as_str(), request.body_json().unwrap()))
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                ("DELETE", json!({"externalId": "own"})),
+                ("PATCH", json!({"isActive": false, "measureUnitId": 1})),
             ]
         );
     }
