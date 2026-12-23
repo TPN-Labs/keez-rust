@@ -67,6 +67,10 @@ impl<'a> ItemClient<'a> {
     /// for changes that affect `params`: deactivating each item while iterating over
     /// the active ones skips some of them. Collect the stream before making such changes.
     ///
+    /// Keez does not document how it sorts items with equal values, or without
+    /// `params.order`, so a row could also move between pages by itself. End the order
+    /// with a property that is unique, such as `Code` if every item has its own.
+    ///
     /// ```no_run
     /// use futures_util::TryStreamExt;
     ///

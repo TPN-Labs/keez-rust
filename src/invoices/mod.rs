@@ -62,6 +62,10 @@ impl<'a> InvoiceClient<'a> {
     /// for changes that affect `params`: validating each invoice while iterating over
     /// the drafts skips some of them. Collect the stream before making such changes.
     ///
+    /// Keez does not document how it sorts invoices with equal values, or without
+    /// `params.order`, so a row could also move between pages by itself. End the order
+    /// with properties that together are unique, such as `Series` and `Number`.
+    ///
     /// ```no_run
     /// use futures_util::TryStreamExt;
     ///
