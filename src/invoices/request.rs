@@ -116,8 +116,9 @@ pub enum DiscountType {
 
 /// A line of an [`InvoiceRequestV2`].
 ///
-/// The amounts are rounded to 2 decimals, half away from zero, when they are sent. The
-/// `*_currency` fields are not sent yet.
+/// The amounts are in the invoice's [`currency_code`](InvoiceRequestV2::currency_code), which
+/// is what Keez bills them in. They are rounded to 2 decimals, half away from zero, when they
+/// are sent. The `*_currency` fields, for amounts in a second currency, are not sent yet.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InvoiceLineItem {
@@ -185,61 +186,61 @@ pub struct InvoiceLineItem {
         serialize_with = "number::option::serialize"
     )]
     pub discount_gross_value: Option<Decimal>,
-    /// Unit price in the invoice's currency.
+    /// Unit price in a second currency. Not sent yet.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub unit_price_currency: Option<Decimal>,
-    /// `original_net_amount` in the invoice's currency.
+    /// `original_net_amount` in a second currency. Not sent yet.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub original_net_amount_currency: Option<Decimal>,
-    /// `original_vat_amount` in the invoice's currency.
+    /// `original_vat_amount` in a second currency. Not sent yet.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub original_vat_amount_currency: Option<Decimal>,
-    /// `net_amount` in the invoice's currency.
+    /// `net_amount` in a second currency. Not sent yet.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub net_amount_currency: Option<Decimal>,
-    /// `vat_amount` in the invoice's currency.
+    /// `vat_amount` in a second currency. Not sent yet.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub vat_amount_currency: Option<Decimal>,
-    /// `gross_amount` in the invoice's currency.
+    /// `gross_amount` in a second currency. Not sent yet.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub gross_amount_currency: Option<Decimal>,
-    /// `excise_amount` in the invoice's currency.
+    /// `excise_amount` in a second currency. Not sent yet.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub excise_amount_currency: Option<Decimal>,
-    /// `discount_net_value` in the invoice's currency.
+    /// `discount_net_value` in a second currency. Not sent yet.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub discount_net_value_currency: Option<Decimal>,
-    /// `discount_vat_value` in the invoice's currency.
+    /// `discount_vat_value` in a second currency. Not sent yet.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub discount_vat_value_currency: Option<Decimal>,
-    /// `discount_gross_value` in the invoice's currency.
+    /// `discount_gross_value` in a second currency. Not sent yet.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
@@ -284,7 +285,8 @@ pub struct InvoiceRequestV2 {
     pub due_date: u32,
     /// ISO 4217 currency code, e.g. `RON`.
     pub currency_code: String,
-    /// Exchange rate to RON. Required for other currencies.
+    /// Exchange rate to RON. Not needed if `currency_code` is another currency: Keez ignores the
+    /// rate, and bills the amounts of the lines in `currency_code` as they are.
     pub exchange_rate: Option<Decimal>,
     /// How the invoice is paid.
     pub payment_type: PaymentType,

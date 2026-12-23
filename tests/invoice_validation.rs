@@ -2,7 +2,7 @@ mod common;
 
 use common::*;
 use keez_invoicing::{
-    DiscountType, Error, InvoiceLineItem, InvoicePartner, InvoiceRequestV2, Partner,
+    DiscountType, Error, InvoiceLineItem, InvoicePartner, InvoiceRequestV2, InvoiceStorno, Partner,
 };
 use rust_decimal::dec;
 use serde_json::json;
@@ -137,6 +137,24 @@ async fn the_due_date_cannot_be_before_the_document_date() {
     };
     let problem = "due_date (20260101) cannot be before document_date (20260102)";
     assert_problems(&request, &[problem]).await;
+}
+
+#[tokio::test]
+async fn a_storno_needs_the_series_and_date_of_the_reversed_invoice() {
+    let with_storno = |series: &str, date| InvoiceRequestV2 {
+        storno: Some(InvoiceStorno {
+            series: series.into(),
+            number: 10,
+            date,
+        }),
+        ..valid()
+    };
+    assert_problems(&with_storno(" ", 20240215), &["storno.series is required"]).await;
+    for date in [0, 202402, 20240230] {
+        let problem = format!("storno.date must be a real day as YYYYMMDD, got {date}");
+        assert_problems(&with_storno("SERIE", date), &[&problem]).await;
+    }
+    assert_accepted(&with_storno("SERIE", 20240215)).await;
 }
 
 #[tokio::test]

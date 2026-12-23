@@ -5,7 +5,9 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
 use super::body::round_amount;
-use super::request::{DiscountType, InvoiceLineItem, InvoicePartner, InvoiceRequestV2};
+use super::request::{
+    DiscountType, InvoiceLineItem, InvoicePartner, InvoiceRequestV2, InvoiceStorno,
+};
 use crate::Error;
 use crate::validate::Problems;
 
@@ -14,6 +16,9 @@ pub(super) fn validate_invoice(invoice: &InvoiceRequestV2) -> Result<(), Error> 
     let mut problems = Problems::default();
     check_header(&mut problems, invoice);
     check_dates(&mut problems, invoice.document_date, invoice.due_date);
+    if let Some(storno) = &invoice.storno {
+        check_storno(&mut problems, storno);
+    }
     check_partner(&mut problems, &invoice.partner);
     check_discount_percent(
         &mut problems,
@@ -48,12 +53,7 @@ fn check_header(problems: &mut Problems, invoice: &InvoiceRequestV2) {
 fn check_dates(problems: &mut Problems, document_date: u32, due_date: u32) {
     let mut all_real = true;
     for (field, date) in [("document_date", document_date), ("due_date", due_date)] {
-        if !is_real_day(date) {
-            problems.push(format!(
-                "{field} must be a real day as YYYYMMDD, got {date}"
-            ));
-            all_real = false;
-        }
+        all_real &= check_day(problems, field, date);
     }
     if all_real && due_date < document_date {
         problems.push(format!(
@@ -62,9 +62,28 @@ fn check_dates(problems: &mut Problems, document_date: u32, due_date: u32) {
     }
 }
 
+/// Returns whether `date` is a real day.
+fn check_day(problems: &mut Problems, field: &str, date: u32) -> bool {
+    let is_real = is_real_day(date);
+    if !is_real {
+        problems.push(format!(
+            "{field} must be a real day as YYYYMMDD, got {date}"
+        ));
+    }
+    is_real
+}
+
 fn is_real_day(date: u32) -> bool {
     let (year, month, day) = (date / 10_000, date / 100 % 100, date % 100);
     (1000..=9999).contains(&year) && NaiveDate::from_ymd_opt(year as i32, month, day).is_some()
+}
+
+/// Keez cannot check the reference itself if the reversed invoice was issued outside Keez.
+fn check_storno(problems: &mut Problems, storno: &InvoiceStorno) {
+    if is_blank(&storno.series) {
+        problems.push("storno.series is required");
+    }
+    check_day(problems, "storno.date", storno.date);
 }
 
 fn check_partner(problems: &mut Problems, partner: &InvoicePartner) {
