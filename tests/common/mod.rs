@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use keez_invoicing::{
-    Environment, InvoiceLineItem, InvoiceRequestV2, KeezClient, KeezClientBuilder, Partner,
+    Environment, Error, InvoiceLineItem, InvoiceRequestV2, KeezClient, KeezClientBuilder, Partner,
     PaymentType,
 };
 use rust_decimal::dec;
@@ -16,6 +16,8 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 pub const API: &str = "/api/v1.0/public-api";
+/// Relative to [`API`].
+pub const INVOICES: &str = "/client-eid/invoices";
 
 pub fn builder(server: &MockServer) -> KeezClientBuilder {
     KeezClient::builder("app-id", "client-eid", "s3cret", Environment::Staging)
@@ -80,6 +82,39 @@ pub fn invoice(items: Vec<InvoiceLineItem>) -> InvoiceRequestV2 {
         partner(),
         items,
     )
+}
+
+/// The body that both `create` and `update` send for `request`.
+pub async fn sent(request: &InvoiceRequestV2) -> Value {
+    let (server, client) = setup().await;
+    mock(&server, "POST", INVOICES, 201, json!({"externalId": "inv"})).await;
+    client.invoices().create(request).await.unwrap();
+    let created = sent_body(&server).await;
+
+    let (server, client) = setup().await;
+    mock(&server, "PUT", &format!("{INVOICES}/inv"), 200, json!({})).await;
+    client.invoices().update("inv", request).await.unwrap();
+    assert_eq!(sent_body(&server).await, created);
+    created
+}
+
+/// Asserts that `create` and `update` report exactly `expected`, without sending anything.
+pub async fn assert_problems(request: &InvoiceRequestV2, expected: &[&str]) {
+    let (server, client) = setup().await;
+    let invoices = client.invoices();
+    for error in [
+        invoices.create(request).await.unwrap_err(),
+        invoices.update("inv", request).await.unwrap_err(),
+    ] {
+        assert!(matches!(error, Error::Validation { .. }), "{error:?}");
+        assert_eq!(error.problems(), expected);
+        assert_eq!(
+            error.to_string(),
+            format!("Invalid invoice: {}", expected.join("; "))
+        );
+    }
+    // Not even for a token.
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 /// Answers `verb` requests to `route` (relative to the API root).

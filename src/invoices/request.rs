@@ -117,8 +117,10 @@ pub enum DiscountType {
 /// A line of an [`InvoiceRequestV2`].
 ///
 /// The amounts are in the invoice's [`currency_code`](InvoiceRequestV2::currency_code), which
-/// is what Keez bills them in. They are rounded to 2 decimals, half away from zero, when they
-/// are sent. The `*_currency` fields, for amounts in a second currency, are not sent yet.
+/// is what Keez bills them in. The `*_currency` fields hold the same amounts in the
+/// [`reference_currency_code`](InvoiceRequestV2::reference_currency_code), and are only sent
+/// when the invoice has two currencies. Amounts are rounded to 2 decimals, half away from
+/// zero, when they are sent.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InvoiceLineItem {
@@ -186,61 +188,70 @@ pub struct InvoiceLineItem {
         serialize_with = "number::option::serialize"
     )]
     pub discount_gross_value: Option<Decimal>,
-    /// Unit price in a second currency. Not sent yet.
+    /// Unit price in the reference currency. Required when the invoice has two currencies.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub unit_price_currency: Option<Decimal>,
-    /// `original_net_amount` in a second currency. Not sent yet.
+    /// `original_net_amount` in the reference currency. Required when the invoice has two
+    /// currencies.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub original_net_amount_currency: Option<Decimal>,
-    /// `original_vat_amount` in a second currency. Not sent yet.
+    /// `original_vat_amount` in the reference currency. Required when the invoice has two
+    /// currencies.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub original_vat_amount_currency: Option<Decimal>,
-    /// `net_amount` in a second currency. Not sent yet.
+    /// `net_amount` in the reference currency. Required when the invoice has two
+    /// currencies.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub net_amount_currency: Option<Decimal>,
-    /// `vat_amount` in a second currency. Not sent yet.
+    /// `vat_amount` in the reference currency. Required when the invoice has two
+    /// currencies.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub vat_amount_currency: Option<Decimal>,
-    /// `gross_amount` in a second currency. Not sent yet.
+    /// `gross_amount` in the reference currency. Required when the invoice has two
+    /// currencies.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub gross_amount_currency: Option<Decimal>,
-    /// `excise_amount` in a second currency. Not sent yet.
+    /// `excise_amount` in the reference currency. Required when the invoice has two
+    /// currencies and `excise_amount` is not 0.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub excise_amount_currency: Option<Decimal>,
-    /// `discount_net_value` in a second currency. Not sent yet.
+    /// `discount_net_value` in the reference currency. Required when the invoice has two
+    /// currencies and the line has a discount.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub discount_net_value_currency: Option<Decimal>,
-    /// `discount_vat_value` in a second currency. Not sent yet.
+    /// `discount_vat_value` in the reference currency. Required when the invoice has two
+    /// currencies and the line has a discount.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
     )]
     pub discount_vat_value_currency: Option<Decimal>,
-    /// `discount_gross_value` in a second currency. Not sent yet.
+    /// `discount_gross_value` in the reference currency. Required when the invoice has two
+    /// currencies and the line has a discount.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
@@ -283,10 +294,17 @@ pub struct InvoiceRequestV2 {
     pub document_date: u32,
     /// Due date, as `YYYYMMDD`. Cannot precede `document_date`.
     pub due_date: u32,
-    /// ISO 4217 currency code, e.g. `RON`.
+    /// ISO 4217 code of the currency that the invoice is billed in, e.g. `RON`. The plain
+    /// amounts (`net_amount`, ...) are in this currency.
     pub currency_code: String,
-    /// Exchange rate to RON. Not needed if `currency_code` is another currency: Keez ignores the
-    /// rate, and bills the amounts of the lines in `currency_code` as they are.
+    /// Currency of the `*_currency` amounts: `EUR` for an invoice issued in RON but priced in
+    /// EUR, or `RON` for a EUR invoice that also shows RON amounts.
+    ///
+    /// Leave it out when all amounts are in `currency_code`. Keez then drops the exchange rate
+    /// and the `*_currency` amounts, so an invoice that has them without it is rejected.
+    pub reference_currency_code: Option<String>,
+    /// Rate between `currency_code` and `reference_currency_code`, in RON per unit of the
+    /// foreign currency. Required when the two differ, otherwise left out.
     pub exchange_rate: Option<Decimal>,
     /// How the invoice is paid.
     pub payment_type: PaymentType,
@@ -316,6 +334,24 @@ pub struct InvoiceRequestV2 {
     /// Whether discounts apply to the net rather than the gross value. Defaults to the value
     /// that the discounted lines share.
     pub discount_value_on_net: Option<bool>,
+    /// Total `original_net_amount` in the reference currency. Defaults to the total of the lines.
+    pub original_net_amount_currency: Option<Decimal>,
+    /// Total `original_vat_amount` in the reference currency. Defaults to the total of the lines.
+    pub original_vat_amount_currency: Option<Decimal>,
+    /// Total `net_amount` in the reference currency. Defaults to the total of the lines.
+    pub net_amount_currency: Option<Decimal>,
+    /// Total `vat_amount` in the reference currency. Defaults to the total of the lines.
+    pub vat_amount_currency: Option<Decimal>,
+    /// Total `gross_amount` in the reference currency. Defaults to the total of the lines.
+    pub gross_amount_currency: Option<Decimal>,
+    /// Total `excise_amount` in the reference currency. Defaults to the total of the lines.
+    pub excise_amount_currency: Option<Decimal>,
+    /// Total `discount_net_value` in the reference currency. Defaults to the total of the lines.
+    pub discount_net_value_currency: Option<Decimal>,
+    /// Total `discount_gross_value` in the reference currency. Defaults to the total of the lines.
+    pub discount_gross_value_currency: Option<Decimal>,
+    /// Total `discount_vat_value` in the reference currency. Defaults to the total of the lines.
+    pub discount_vat_value_currency: Option<Decimal>,
 }
 
 impl InvoiceRequestV2 {
@@ -335,6 +371,7 @@ impl InvoiceRequestV2 {
             document_date,
             due_date,
             currency_code: currency_code.into(),
+            reference_currency_code: None,
             exchange_rate: None,
             payment_type,
             partner: partner.into(),
@@ -346,6 +383,15 @@ impl InvoiceRequestV2 {
             discount_type: None,
             discount_percent: None,
             discount_value_on_net: None,
+            original_net_amount_currency: None,
+            original_vat_amount_currency: None,
+            net_amount_currency: None,
+            vat_amount_currency: None,
+            gross_amount_currency: None,
+            excise_amount_currency: None,
+            discount_net_value_currency: None,
+            discount_gross_value_currency: None,
+            discount_vat_value_currency: None,
         }
     }
 }

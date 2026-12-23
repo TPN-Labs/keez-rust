@@ -1,4 +1,5 @@
 mod body;
+mod currency;
 mod filter;
 mod pdf;
 mod request;

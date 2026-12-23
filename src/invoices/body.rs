@@ -1,6 +1,7 @@
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::Serialize;
 
+use super::currency::{has_two_currencies, reference_currency};
 use super::request::{
     DiscountType, InvoiceLineItem, InvoicePartner, InvoiceRequestV2, InvoiceStorno,
 };
@@ -16,6 +17,8 @@ pub(super) struct InvoiceBody<'a> {
     document_date: u32,
     due_date: u32,
     currency_code: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference_currency_code: Option<&'a str>,
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
@@ -45,7 +48,11 @@ pub(super) struct InvoiceBody<'a> {
 }
 
 macro_rules! amounts {
-    (required: $($required:ident)*; optional: $($optional:ident)*;) => {
+    (
+        required: $($required:ident)*;
+        optional: $($optional:ident)*;
+        currency: $($currency:ident)*;
+    ) => {
         /// Invoice totals, named like the line amounts they add up.
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
@@ -54,38 +61,50 @@ macro_rules! amounts {
             $required: Decimal,)*
             $(#[serde(skip_serializing_if = "Option::is_none", serialize_with = "number::option::serialize")]
             $optional: Option<Decimal>,)*
+            $(#[serde(skip_serializing_if = "Option::is_none", serialize_with = "number::option::serialize")]
+            $currency: Option<Decimal>,)*
         }
 
         impl Totals {
-            fn of(lines: &[InvoiceLineItem]) -> Self {
+            /// `lines` are those of the body, which only have `*_currency` amounts if the
+            /// invoice has two currencies.
+            fn of(
+                invoice: &InvoiceRequestV2,
+                lines: &[InvoiceLineItem],
+                has_two_currencies: bool,
+            ) -> Self {
+                // Lines without the value count as zero.
+                let sum_if_any = |amount: fn(&InvoiceLineItem) -> Option<Decimal>| {
+                    lines.iter().filter_map(amount).reduce(|a, b| a + b)
+                };
                 Self {
                     $($required: lines.iter().map(|line| line.$required).sum(),)*
-                    // Lines without the value count as zero.
-                    $($optional: lines
-                        .iter()
-                        .filter_map(|line| line.$optional)
-                        .reduce(|a, b| a + b),)*
+                    $($optional: sum_if_any(|line| line.$optional),)*
+                    $($currency: invoice
+                        .$currency
+                        .filter(|_| has_two_currencies)
+                        .map(round_amount)
+                        .or_else(|| sum_if_any(|line| line.$currency)),)*
                 }
             }
         }
 
         /// The line as sent to Keez, which takes amounts with 2 decimals.
-        fn line_body(line: &InvoiceLineItem) -> InvoiceLineItem {
+        ///
+        /// The `*_currency` amounts are left out unless the invoice has two currencies.
+        fn line_body(line: &InvoiceLineItem, has_two_currencies: bool) -> InvoiceLineItem {
+            let line = InvoiceLineItem {
+                unit_price_currency: line.unit_price_currency.filter(|_| has_two_currencies),
+                // Like the plain one, this is sent even without excise.
+                excise_amount_currency: has_two_currencies
+                    .then(|| line.excise_amount_currency.unwrap_or_default()),
+                ..line.clone()
+            };
             InvoiceLineItem {
                 $($required: round_amount(line.$required),)*
                 $($optional: line.$optional.map(round_amount),)*
-                // Not sent, since the request cannot tell which currency they are in.
-                unit_price_currency: None,
-                original_net_amount_currency: None,
-                original_vat_amount_currency: None,
-                net_amount_currency: None,
-                vat_amount_currency: None,
-                gross_amount_currency: None,
-                excise_amount_currency: None,
-                discount_net_value_currency: None,
-                discount_vat_value_currency: None,
-                discount_gross_value_currency: None,
-                ..line.clone()
+                $($currency: line.$currency.filter(|_| has_two_currencies).map(round_amount),)*
+                ..line
             }
         }
     };
@@ -94,6 +113,9 @@ macro_rules! amounts {
 amounts! {
     required: original_net_amount original_vat_amount net_amount vat_amount gross_amount excise_amount;
     optional: discount_net_value discount_vat_value discount_gross_value;
+    currency: original_net_amount_currency original_vat_amount_currency net_amount_currency
+        vat_amount_currency gross_amount_currency excise_amount_currency
+        discount_net_value_currency discount_vat_value_currency discount_gross_value_currency;
 }
 
 /// Rounds to 2 decimals, half away from zero.
@@ -118,14 +140,20 @@ fn shared_discount_basis(lines: &[InvoiceLineItem]) -> Option<bool> {
 
 impl<'a> From<&'a InvoiceRequestV2> for InvoiceBody<'a> {
     fn from(invoice: &'a InvoiceRequestV2) -> Self {
+        let has_two_currencies = has_two_currencies(invoice);
         // The totals add up the rounded amounts, to agree with the lines that Keez gets.
-        let lines: Vec<_> = invoice.items.iter().map(line_body).collect();
+        let lines: Vec<_> = invoice
+            .items
+            .iter()
+            .map(|line| line_body(line, has_two_currencies))
+            .collect();
         Self {
             series: &invoice.series,
             number: invoice.number,
             document_date: invoice.document_date,
             due_date: invoice.due_date,
             currency_code: &invoice.currency_code,
+            reference_currency_code: reference_currency(invoice),
             exchange_rate: invoice.exchange_rate,
             payment_type_id: invoice.payment_type,
             vat_on_collection: invoice.vat_on_collection,
@@ -133,7 +161,7 @@ impl<'a> From<&'a InvoiceRequestV2> for InvoiceBody<'a> {
             storno: invoice.storno.as_ref(),
             supplier_location: invoice.supplier_location,
             partner: &invoice.partner,
-            totals: Totals::of(&lines),
+            totals: Totals::of(invoice, &lines, has_two_currencies),
             discount_type: invoice.discount_type,
             discount_percent: invoice.discount_percent,
             discount_value_on_net: invoice
