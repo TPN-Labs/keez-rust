@@ -8,7 +8,7 @@ rename that section to the new version when releasing.
 ### Fixed
 
 - `invoices().get_all` and `invoices().iterate` failed with an `Error::Decode` when no invoice matched the filter. They now
-  return an empty page and an empty stream.
+  return an empty page and an empty stream ([#14](https://github.com/TPN-Labs/keez-rust/pull/14)).
 
 ## [0.2.0] - 2026-12-23
 
