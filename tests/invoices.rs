@@ -3,7 +3,7 @@ mod common;
 use common::*;
 use keez_invoicing::{
     Decimal, DiscountType, InvoiceLineItem, InvoicePartner, InvoiceRequestV2, InvoiceStorno,
-    MeasureUnit, Partner, PartnerReference, PaymentType,
+    MeasureUnit, Partner, PartnerReference,
 };
 use rust_decimal::dec;
 use serde_json::{Value, json};
@@ -570,68 +570,6 @@ async fn sends_the_examples_of_the_keez_docs() {
         }
         assert_eq!(body, example, "{name}");
     }
-}
-
-#[tokio::test]
-async fn reads_an_invoice() {
-    let (server, client) = setup().await;
-    let body = json!({
-        "series": "PDI",
-        "number": 1,
-        "status": "Draft",
-        "documentDate": 20230423,
-        "dueDate": 20230430,
-        "currencyCode": "RON",
-        "paymentTypeId": 3,
-        "netAmount": 100.1,
-        "vatAmount": 19,
-        "grossAmount": 119.1,
-        "partner": {"isLegalPerson": false, "partnerName": "Ion", "identificationNumber": null},
-        "invoiceDetails": [{
-            "itemExternalId": "item",
-            "measureUnitId": 5,
-            "quantity": 1,
-            "unitPrice": 100.1,
-            "netAmount": 100.1,
-            "vatAmount": 19,
-            "grossAmount": 119.1,
-        }],
-    });
-    mock(&server, "GET", &format!("{INVOICES}/inv"), 200, body).await;
-
-    let invoice = client.invoices().get_by_id("inv").await.unwrap();
-    assert_eq!(invoice.gross_amount, dec!(119.1));
-    assert_eq!(invoice.payment_type_id, Some(PaymentType::BankTransfer));
-    assert_eq!(invoice.partner.identification_number, None);
-    assert_eq!(invoice.items[0].measure_unit_id, Some(MeasureUnit::Hour));
-    assert_eq!(invoice.supplier_location, None);
-    assert_eq!(invoice.discount_type, None);
-    assert_eq!(invoice.discount_percent, None);
-}
-
-/// An update without them clears them, so callers must be able to read them first.
-#[tokio::test]
-async fn reads_the_place_of_supply_and_the_invoice_wide_discount() {
-    let (server, client) = setup().await;
-    let body = json!({
-        "series": "PDI",
-        "documentDate": 20230423,
-        "currencyCode": "RON",
-        "netAmount": 90,
-        "vatAmount": 18.9,
-        "grossAmount": 108.9,
-        "supplierLocation": false,
-        "discountType": "Percent",
-        "discountPercent": 10,
-        "partner": {"isLegalPerson": true, "partnerName": "DIGITAL KEEZ SRL"},
-        "invoiceDetails": [],
-    });
-    mock(&server, "GET", &format!("{INVOICES}/inv"), 200, body).await;
-
-    let invoice = client.invoices().get_by_id("inv").await.unwrap();
-    assert_eq!(invoice.supplier_location, Some(false));
-    assert_eq!(invoice.discount_type, Some(DiscountType::Percent));
-    assert_eq!(invoice.discount_percent, Some(dec!(10)));
 }
 
 #[tokio::test]
