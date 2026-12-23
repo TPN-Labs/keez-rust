@@ -13,7 +13,7 @@ use crate::auth::Token;
 use crate::error::{ApiError, Error, with_causes};
 use crate::http::{REQUEST_TIMEOUT, RetryPolicy, SendError};
 use crate::validate::{Problems, path_id};
-use crate::{InvoiceClient, ItemClient};
+use crate::{InvoiceClient, ItemClient, NomenclatureClient};
 
 /// Keez environment to talk to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,6 +201,11 @@ impl KeezClient {
         ItemClient { client: self }
     }
 
+    /// Lists of measure units and payment types.
+    pub fn nomenclature(&self) -> NomenclatureClient<'_> {
+        NomenclatureClient { client: self }
+    }
+
     pub(crate) fn url(&self, segments: &[&str]) -> Url {
         let mut url = self.inner.base_url.clone();
         url.path_segments_mut()
@@ -343,6 +348,35 @@ pub(crate) struct Reply {
 }
 
 impl Reply {
+    /// The external ID of what the request created. `missing` is the error message if Keez
+    /// did not return one.
+    pub fn created_id(&self, missing: &str) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Created {
+            external_id: Option<String>,
+        }
+
+        let created: Option<Created> = if self.body.trim_ascii().is_empty() {
+            None
+        } else {
+            self.json()?
+        };
+        match created.and_then(|created| created.external_id) {
+            Some(id) if !id.is_empty() => Ok(id),
+            _ => {
+                let error = Error::Api(Box::new(ApiError::with_answer(
+                    self.operation.name,
+                    missing.to_owned(),
+                    self.status,
+                    &self.body,
+                )));
+                error!("{error}");
+                Err(error)
+            }
+        }
+    }
+
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, Error> {
         serde_json::from_slice(&self.body).map_err(|source| {
             let error = Error::Decode {

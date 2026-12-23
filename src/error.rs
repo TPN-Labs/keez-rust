@@ -30,6 +30,10 @@ pub enum Error {
 
     /// Keez rejected a request, the request could not be sent at all, or a PDF
     /// download was answered with something else.
+    ///
+    /// If a create method fails with a 2xx status, Keez accepted the request, but its answer
+    /// lacks the ID of what it created. Do not repeat such a request: it would create a second
+    /// one.
     #[error(transparent)]
     Api(Box<ApiError>),
 
@@ -123,7 +127,9 @@ pub struct ApiError {
     pub moment: Option<String>,
     /// `errors` of the Keez error, without entries that have neither a code nor a message.
     pub details: Vec<ErrorDetail>,
-    /// The whole body of an error response: parsed if it is JSON, else its text.
+    /// The whole body of the response: parsed if it is JSON, else its text.
+    ///
+    /// `None` if the request could not be sent, or a download is not a PDF.
     pub response_body: Option<Value>,
 }
 
@@ -146,6 +152,16 @@ impl ApiError {
         body: &[u8],
     ) -> Self {
         let message = format!("{failure}: {}", answer_reason(status, body));
+        Self::with_answer(operation, message, status, body)
+    }
+
+    /// For an answer that is described by `message`, whatever its status.
+    pub(crate) fn with_answer(
+        operation: &'static str,
+        message: String,
+        status: StatusCode,
+        body: &[u8],
+    ) -> Self {
         let decoded = body_text(body);
         // Proxies in front of Keez answer with other bodies, so no field is certain.
         let body: Value = serde_json::from_str(&decoded).unwrap_or_else(|_| decoded.into());
