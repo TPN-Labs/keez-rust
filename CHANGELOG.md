@@ -5,6 +5,8 @@ rename that section to the new version when releasing.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-23
+
 ### Fixed
 
 - `invoices().get_all` and `invoices().iterate` failed with an `Error::Decode` when no invoice matched the filter. They now
@@ -138,6 +140,7 @@ The version corresponds to [keez-node 2.0.0](https://github.com/TPN-Labs/keez-no
 
 First release ([#1](https://github.com/TPN-Labs/keez-rust/pull/1)).
 
-[Unreleased]: https://github.com/TPN-Labs/keez-rust/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/TPN-Labs/keez-rust/compare/b16fe63...v0.2.0
+[Unreleased]: https://github.com/TPN-Labs/keez-rust/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/TPN-Labs/keez-rust/compare/1d7788e...v0.2.1
+[0.2.0]: https://github.com/TPN-Labs/keez-rust/compare/b16fe63...1d7788e
 [0.1.0]: https://github.com/TPN-Labs/keez-rust/commit/b16fe63909532c75f5508b54eacb48305cb03aa1
