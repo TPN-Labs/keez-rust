@@ -1,5 +1,7 @@
 mod common;
 
+use std::time::Duration;
+
 use common::*;
 use keez_invoicing::{
     CreateItemRequest, Environment, Error, ErrorDetail, InvoiceRequestV2, ItemCategory, KeezClient,
@@ -407,12 +409,14 @@ async fn ids_in_a_body_can_contain_any_character() {
 fn client_options_are_checked_together() {
     let error = KeezClient::builder(" ", "../tenant", "", Environment::Live)
         .base_url("not a url")
+        .timeout(Some(Duration::ZERO))
         .build()
         .unwrap_err();
     let problems = [
         "application_id must be a non-empty string",
         r#"Invalid client EID: "../tenant""#,
         "secret must be a non-empty string",
+        "timeout must be longer than zero, or None for no limit",
         r#"Invalid base URL "not a url": relative URL without a base"#,
     ];
     assert!(matches!(error, Error::Validation { .. }));

@@ -15,8 +15,10 @@ exclude = [".github/"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+fastrand = "2"
 futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false }
+httpdate = "1"
 percent-encoding = "2"
 reqwest = { version = "0.13", features = ["form", "json", "query"] }
 rust_decimal = { version = "1", features = ["serde"] }
