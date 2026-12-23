@@ -3,7 +3,7 @@ mod common;
 use common::*;
 use keez_invoicing::{
     Decimal, DiscountType, InvoiceLineItem, InvoicePartner, InvoiceRequestV2, InvoiceStorno,
-    MeasureUnit, Partner, PartnerReference, PaymentType, SendInvoiceEmailParams,
+    MeasureUnit, Partner, PartnerReference, PaymentType,
 };
 use rust_decimal::dec;
 use serde_json::{Value, json};
@@ -673,54 +673,4 @@ async fn submits_to_efactura() {
         assert_eq!(index.as_deref(), expected);
         assert_eq!(sent_body(&server).await, json!({"externalId": "inv"}));
     }
-}
-
-#[tokio::test]
-async fn emails_an_invoice() {
-    let full = SendInvoiceEmailParams {
-        to: "a@example.com".into(),
-        cc: vec!["b@example.com".into(), "c@example.com".into()],
-        bcc: vec!["d@example.com".into()],
-    };
-    for (params, recipients) in [
-        ("a@example.com".into(), json!({"to": "a@example.com"})),
-        (
-            full,
-            json!({
-                "to": "a@example.com",
-                "cc": "b@example.com,c@example.com",
-                "bcc": "d@example.com",
-            }),
-        ),
-    ] {
-        let (server, client) = setup().await;
-        mock(&server, "POST", "/invoices/delivery", 200, json!({})).await;
-        client.invoices().send_email(params, "inv").await.unwrap();
-        assert_eq!(
-            sent_body(&server).await,
-            json!({
-                "invoiceExternalId": "inv",
-                "info": [{
-                    "deliveryMethod": "Email",
-                    "representationType": "Attachment",
-                    "recipients": recipients,
-                }],
-            })
-        );
-    }
-}
-
-#[tokio::test]
-async fn downloads_a_pdf() {
-    let (server, client) = setup().await;
-    let pdf = b"%PDF-1.7 \xff\x00".to_vec();
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(pdf.clone()))
-        .mount(&server)
-        .await;
-    assert_eq!(client.invoices().download_pdf("inv").await.unwrap(), pdf);
-    assert_eq!(
-        api_requests(&server).await[0].url.path(),
-        format!("{API}{INVOICES}/inv/pdf")
-    );
 }

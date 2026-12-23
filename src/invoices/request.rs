@@ -350,7 +350,7 @@ impl InvoiceRequestV2 {
     }
 }
 
-/// Recipients of an invoice email.
+/// Recipients of an invoice email. Each must contain `@`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SendInvoiceEmailParams {
     /// Primary recipient.

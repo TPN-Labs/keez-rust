@@ -377,7 +377,6 @@ impl Request<'_> {
 /// A successful response.
 pub(crate) struct Reply {
     pub status: StatusCode,
-    #[expect(dead_code, reason = "the PDF download will read the file name from it")]
     pub headers: HeaderMap,
     pub body: Vec<u8>,
     operation: Operation,
@@ -428,6 +427,19 @@ impl Reply {
             error!("{error}");
             error
         })
+    }
+
+    /// The error for a body that is not what was asked for. `problem` completes
+    /// "Keez returned ...".
+    pub fn unusable(&self, problem: &str) -> Error {
+        let error = Error::Api(Box::new(ApiError::unusable_body(
+            self.operation.name,
+            format!("{}: Keez returned {problem}", self.operation.failure),
+            self.status,
+            &self.body,
+        )));
+        error!("{error}");
+        error
     }
 }
 

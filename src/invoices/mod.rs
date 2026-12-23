@@ -1,5 +1,6 @@
 mod body;
 mod filter;
+mod pdf;
 mod request;
 mod response;
 mod validate;
@@ -10,6 +11,7 @@ use serde_json::json;
 
 use self::body::InvoiceBody;
 pub use self::filter::{InvoiceFilterParams, InvoiceOrderProperty};
+pub use self::pdf::InvoicePdfFile;
 pub use self::request::{
     DiscountType, InvoiceLineItem, InvoicePartner, InvoiceRequestV2, InvoiceStorno, Partner,
     PartnerReference, SendInvoiceEmailParams,
@@ -20,7 +22,7 @@ use crate::Error;
 use crate::client::{Created, KeezClient, Operation};
 use crate::http::DOWNLOAD_TIMEOUT;
 use crate::list::iterate;
-use crate::validate::{path_id, require_id};
+use crate::validate::{path_id, require_email, require_id};
 
 /// Invoice operations. Obtained from [`KeezClient::invoices`].
 #[derive(Debug, Clone, Copy)]
@@ -243,20 +245,25 @@ impl<'a> InvoiceClient<'a> {
     /// Emails an invoice.
     ///
     /// `recipients` is an address, or a [`SendInvoiceEmailParams`] with CC and BCC.
+    /// Each must contain `@`, else this is an [`Error::Validation`]: Keez does not
+    /// check them, and reports success even if there is none.
     pub async fn send_email(
         &self,
         recipients: impl Into<SendInvoiceEmailParams>,
         invoice_id: &str,
     ) -> Result<(), Error> {
-        let invoice_id = require_id(invoice_id, "external ID")?;
         let params = recipients.into();
+        require_email(&params.to, "to")?;
         let mut recipients = json!({ "to": params.to });
-        if !params.cc.is_empty() {
-            recipients["cc"] = params.cc.join(",").into();
+        for (field, emails) in [("cc", &params.cc), ("bcc", &params.bcc)] {
+            for email in emails {
+                require_email(email, field)?;
+            }
+            if !emails.is_empty() {
+                recipients[field] = emails.join(",").into();
+            }
         }
-        if !params.bcc.is_empty() {
-            recipients["bcc"] = params.bcc.join(",").into();
-        }
+        let invoice_id = require_id(invoice_id, "external ID")?;
         // Unlike the others, this endpoint is not scoped to a client.
         self.client
             .request(
@@ -279,8 +286,12 @@ impl<'a> InvoiceClient<'a> {
         Ok(())
     }
 
-    /// Downloads an invoice as PDF.
-    pub async fn download_pdf(&self, invoice_id: &str) -> Result<Vec<u8>, Error> {
+    /// Downloads an invoice as PDF, with the file name sent by Keez.
+    ///
+    /// A successful answer that neither starts like a PDF nor is labelled
+    /// `application/pdf`, or that is empty, is an [`Error::Api`]. The label alone
+    /// is trusted, so the data is not guaranteed to be a readable PDF.
+    pub async fn download_pdf_file(&self, invoice_id: &str) -> Result<InvoicePdfFile, Error> {
         let reply = self
             .client
             .scoped_request(
@@ -294,6 +305,13 @@ impl<'a> InvoiceClient<'a> {
             .min_timeout(DOWNLOAD_TIMEOUT)
             .send()
             .await?;
-        Ok(reply.body)
+        InvoicePdfFile::from_reply(reply)
+    }
+
+    /// Downloads an invoice as PDF.
+    ///
+    /// The `data` of [`download_pdf_file`](Self::download_pdf_file).
+    pub async fn download_pdf(&self, invoice_id: &str) -> Result<Vec<u8>, Error> {
+        Ok(self.download_pdf_file(invoice_id).await?.data)
     }
 }

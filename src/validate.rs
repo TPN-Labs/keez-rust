@@ -27,6 +27,16 @@ fn invalid_id(id: &str, label: &str) -> Error {
     Error::validation(format!("Invalid {label}: {id:?}"))
 }
 
+/// Catches missing, blank and obviously wrong recipients. Not a full format check.
+pub(crate) fn require_email(email: &str, field: &str) -> Result<(), Error> {
+    if !email.contains('@') {
+        return Err(Error::validation(format!(
+            "Invalid \"{field}\" recipient: expected an email address"
+        )));
+    }
+    Ok(())
+}
+
 /// Collects everything wrong with an input, to report it all at once.
 #[derive(Default)]
 pub(crate) struct Problems(Vec<String>);
