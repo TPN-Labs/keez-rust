@@ -173,14 +173,17 @@ async fn post_and_patch_are_retried_only_when_rate_limited() {
         assert_eq!(api_requests(&server).await.len(), expected, "POST {status}");
 
         let (server, client) = setup().await;
+        let item = json!({"externalId": "i", "name": "n"});
+        mock(&server, "GET", "/client-eid/items/i", 200, item).await;
         mock(&server, "PATCH", "/client-eid/items/i", status, json!({})).await;
-        let patch = PatchItemRequest::default();
+        let patch = PatchItemRequest {
+            is_active: Some(false),
+            ..Default::default()
+        };
         client.items().patch("i", &patch).await.unwrap_err();
-        assert_eq!(
-            api_requests(&server).await.len(),
-            expected,
-            "PATCH {status}"
-        );
+        let mut requests = api_requests(&server).await;
+        requests.retain(|r| r.method.as_str() == "PATCH");
+        assert_eq!(requests.len(), expected, "PATCH {status}");
     }
 }
 
