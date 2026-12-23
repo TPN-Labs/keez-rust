@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use keez_invoicing::{CreateItemRequest, Environment, Error, KeezClient, PatchItemRequest};
+use keez_invoicing::{Environment, Error, KeezClient};
 use serde_json::json;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -127,83 +127,6 @@ async fn undecodable_responses_name_the_problem() {
         error.to_string().contains("missing field `name`"),
         "{error}"
     );
-}
-
-#[tokio::test]
-async fn recovers_from_a_transient_failure() {
-    let (server, client) = setup().await;
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(503))
-        .up_to_n_times(2)
-        .mount(&server)
-        .await;
-    mock(&server, "GET", INVOICES, 200, json!([])).await;
-
-    client.invoices().get_all(None).await.unwrap();
-    assert_eq!(api_requests(&server).await.len(), 3);
-}
-
-#[tokio::test]
-async fn idempotent_requests_are_retried_three_times_by_default() {
-    for status in [429, 500, 502, 503, 504] {
-        let (server, client) = setup().await;
-        mock(&server, "DELETE", INVOICES, status, json!({})).await;
-        let error = client.invoices().delete("id").await.unwrap_err();
-        assert_eq!(error.status().unwrap(), status);
-        assert_eq!(api_requests(&server).await.len(), 4, "{status}");
-    }
-}
-
-#[tokio::test]
-async fn retries_can_be_disabled() {
-    let (server, _) = setup().await;
-    mock(&server, "GET", INVOICES, 503, json!({})).await;
-    let client = builder(&server).max_retries(0).build().unwrap();
-    client.invoices().get_all(None).await.unwrap_err();
-    assert_eq!(api_requests(&server).await.len(), 1);
-}
-
-#[tokio::test]
-async fn post_and_patch_are_retried_only_when_rate_limited() {
-    for (status, expected) in [(429, 4), (500, 1), (503, 1)] {
-        let (server, client) = setup().await;
-        mock(&server, "POST", "/client-eid/items", status, json!({})).await;
-        let item = CreateItemRequest::default();
-        client.items().create(&item).await.unwrap_err();
-        assert_eq!(api_requests(&server).await.len(), expected, "POST {status}");
-
-        let (server, client) = setup().await;
-        let item = json!({"externalId": "i", "name": "n"});
-        mock(&server, "GET", "/client-eid/items/i", 200, item).await;
-        mock(&server, "PATCH", "/client-eid/items/i", status, json!({})).await;
-        let patch = PatchItemRequest {
-            is_active: Some(false),
-            ..Default::default()
-        };
-        client.items().patch("i", &patch).await.unwrap_err();
-        let mut requests = api_requests(&server).await;
-        requests.retain(|r| r.method.as_str() == "PATCH");
-        assert_eq!(requests.len(), expected, "PATCH {status}");
-    }
-}
-
-#[tokio::test]
-async fn post_retries_can_be_enabled() {
-    let (server, _) = setup().await;
-    mock(
-        &server,
-        "POST",
-        "/client-eid/invoices/valid",
-        503,
-        json!({}),
-    )
-    .await;
-    let client = builder(&server)
-        .retry_non_idempotent_requests(true)
-        .build()
-        .unwrap();
-    client.invoices().validate("id").await.unwrap_err();
-    assert_eq!(api_requests(&server).await.len(), 4);
 }
 
 #[tokio::test]

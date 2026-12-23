@@ -56,7 +56,7 @@ Use `KeezClient::builder`, which takes the same arguments as `new`, to change th
 | Method | Default | Description |
 |--------|---------|-------------|
 | `max_retries(u32)` | `3` | Maximum retries for transient failures. `0` disables retries |
-| `retry_delay(Duration)` | 1 second | Delay before the first retry, doubled for each further one |
+| `retry_base_delay(Duration)` | 1 second | Delay before the first retry, doubled for each further one |
 | `retry_non_idempotent_requests(bool)` | `false` | Also retry POST/PATCH on 5xx and network errors |
 | `base_url(impl Into<String>)` | from `Environment` | Overrides the URL, e.g. to target a mock server in tests |
 

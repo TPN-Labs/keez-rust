@@ -278,7 +278,7 @@ impl<'a> InvoiceClient<'a> {
                 Method::GET,
                 &["invoices", path_id(invoice_id, "external ID")?, "pdf"],
             )
-            .timeout(DOWNLOAD_TIMEOUT)
+            .min_timeout(DOWNLOAD_TIMEOUT)
             .send()
             .await?;
         Ok(reply.body)
