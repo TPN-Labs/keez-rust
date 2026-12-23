@@ -219,6 +219,24 @@ async fn reads_the_reversed_invoice() {
     assert_eq!(get(body).await.storno, None);
 }
 
+/// The Keez docs show `false` as an example, and references by year instead of date before
+/// June 2025.
+#[tokio::test]
+async fn reads_an_invoice_despite_an_unusable_storno_reference() {
+    let mut body = parse(include_str!("fixtures/invoice-ron-eur-storno.json"));
+    for storno in [
+        json!(false),
+        json!({}),
+        json!({"series": "TST", "number": 1, "year": 2025}),
+        json!({"series": "TST", "number": 1, "date": null}),
+    ] {
+        body["storno"] = storno;
+        let invoice = get(body.clone()).await;
+        assert_eq!(invoice.storno, None);
+        assert_eq!(invoice.gross_amount, dec!(-6050));
+    }
+}
+
 #[tokio::test]
 async fn reads_the_invoice_list() {
     let page = get_all(parse(include_str!("fixtures/staging/invoice-list.json"))).await;

@@ -1,5 +1,5 @@
 use rust_decimal::Decimal;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use super::request::{DiscountType, InvoiceStorno, Partner};
 use crate::list::Page;
@@ -232,6 +232,15 @@ pub struct InvoiceResponse {
     /// `discount_vat_value` in the reference currency.
     pub discount_vat_value_currency: Option<Decimal>,
     /// The invoice that this one reverses. In the Keez docs, but not seen in responses, not even
-    /// for storno invoices.
+    /// for storno invoices. `None` too if Keez sends a reference without a series, number or date.
+    #[serde(default, deserialize_with = "usable_storno")]
     pub storno: Option<InvoiceStorno>,
+}
+
+/// Its format in responses is unknown, so an unexpected one must not make the invoice unreadable.
+fn usable_storno<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<InvoiceStorno>, D::Error> {
+    let storno = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(storno).ok())
 }
