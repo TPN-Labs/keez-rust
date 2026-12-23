@@ -604,6 +604,34 @@ async fn reads_an_invoice() {
     assert_eq!(invoice.payment_type_id, Some(PaymentType::BankTransfer));
     assert_eq!(invoice.partner.identification_number, None);
     assert_eq!(invoice.items[0].measure_unit_id, Some(MeasureUnit::Hour));
+    assert_eq!(invoice.supplier_location, None);
+    assert_eq!(invoice.discount_type, None);
+    assert_eq!(invoice.discount_percent, None);
+}
+
+/// An update without them clears them, so callers must be able to read them first.
+#[tokio::test]
+async fn reads_the_place_of_supply_and_the_invoice_wide_discount() {
+    let (server, client) = setup().await;
+    let body = json!({
+        "series": "PDI",
+        "documentDate": 20230423,
+        "currencyCode": "RON",
+        "netAmount": 90,
+        "vatAmount": 18.9,
+        "grossAmount": 108.9,
+        "supplierLocation": false,
+        "discountType": "Percent",
+        "discountPercent": 10,
+        "partner": {"isLegalPerson": true, "partnerName": "DIGITAL KEEZ SRL"},
+        "invoiceDetails": [],
+    });
+    mock(&server, "GET", &format!("{INVOICES}/inv"), 200, body).await;
+
+    let invoice = client.invoices().get_by_id("inv").await.unwrap();
+    assert_eq!(invoice.supplier_location, Some(false));
+    assert_eq!(invoice.discount_type, Some(DiscountType::Percent));
+    assert_eq!(invoice.discount_percent, Some(dec!(10)));
 }
 
 #[tokio::test]
