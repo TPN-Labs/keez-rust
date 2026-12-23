@@ -42,9 +42,10 @@ async fn serve(server: &MockServer, resource: &'static str, count: usize) {
                 pairs.find_map(|(key, value)| (key == name).then(|| value.parse().unwrap()))
             };
             let offset: usize = param("offset").unwrap_or(0);
-            let data = rows.iter().skip(offset);
-            let data: Vec<_> = data.take(param("count").unwrap_or(usize::MAX)).collect();
-            let last = (offset + data.len()).checked_sub(1);
+            let end = offset.saturating_add(param("count").unwrap_or(usize::MAX));
+            let data: Vec<_> = rows.iter().take(end).skip(offset).collect();
+            // -1 if there are no records.
+            let last = rows.len().min(end) as i64 - 1;
             ResponseTemplate::new(200).set_body_json(match resource {
                 INVOICES => json!({
                     "first": offset, "last": last, "recordsCount": rows.len(), "data": data,
@@ -460,6 +461,45 @@ async fn invoice_pages_keep_the_numbers_keez_sends() {
         (Some(7), Some(7), Some(42))
     );
     assert_eq!(page.data[0].number, None);
+}
+
+#[tokio::test]
+async fn a_filter_that_matches_no_invoice_returns_an_empty_page() {
+    let (server, client) = setup().await;
+    // As staging answers it.
+    let body = json!({"first": 0, "last": -1, "recordsCount": 0, "data": []});
+    mock(&server, "GET", INVOICES, 200, body).await;
+
+    let page = client.invoices().get_all(None).await.unwrap();
+    assert_eq!(
+        (page.first, page.last, page.records_count),
+        (Some(0), None, Some(0))
+    );
+    assert!(page.data.is_empty());
+}
+
+/// Keez ignores a count of 0, and would return every record.
+#[tokio::test]
+async fn a_count_of_zero_is_rejected() {
+    let (server, client) = setup().await;
+    let invoices = InvoiceFilterParams {
+        count: Some(0),
+        ..Default::default()
+    };
+    let items = ItemFilterParams {
+        count: Some(0),
+        ..Default::default()
+    };
+    for error in [
+        client.invoices().get_all(Some(&invoices)).await.err(),
+        client.items().get_all(Some(&items)).await.err(),
+    ] {
+        assert_validation(
+            &error.expect("a count of 0 is rejected"),
+            "Invalid \"count\": expected a positive integer, got 0",
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]

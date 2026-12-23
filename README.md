@@ -239,7 +239,7 @@ Codes convert in both directions, with `ItemCategory::from("MISCSRV")` and `as_s
 | Field | Type | Description |
 |-------|------|-------------|
 | `offset` | `Option<u32>` | Position of the first record to return, starting at 0 |
-| `count` | `Option<u32>` | Number of records to return. Keez returns all of them by default |
+| `count` | `Option<u32>` | Number of records to return, at least 1. Keez returns all of them by default |
 | `status` | `Option<InvoiceStatus>` | Exact status |
 | `from_date` | `Option<u32>` | Earliest invoice date, inclusive |
 | `to_date` | `Option<u32>` | Latest invoice date, inclusive |
@@ -252,7 +252,7 @@ Codes convert in both directions, with `ItemCategory::from("MISCSRV")` and `as_s
 | Field | Type | Description |
 |-------|------|-------------|
 | `offset` | `Option<u32>` | Position of the first record to return, starting at 0 |
-| `count` | `Option<u32>` | Number of records to return. Keez returns all of them by default |
+| `count` | `Option<u32>` | Number of records to return, at least 1. Keez returns all of them by default |
 | `name` | `Option<String>` | Exact name, as Keez stores it: without Romanian accents, e.g. `curatenie` for an item created as `curățenie` |
 | `code` | `Option<String>` | Exact code |
 | `category_external_id` | `Option<ItemCategory>` | Exact category |
@@ -760,7 +760,7 @@ This input is rejected with an `Error::Validation`, without sending any request:
 - **Client options:** `application_id`, `client_eid` or `secret` is blank, `client_eid` cannot be part of a URL (see IDs), `timeout` is zero, or `base_url` is not a usable URL.
 - **IDs:** blank. Where the ID is part of the URL, also `.`, `..`, and IDs with a slash, backslash, tab or line break.
 - **Email recipients:** `to`, or an entry of `cc` or `bcc`, has no `@`. Keez does not check them, and reports success even when there are none.
-- **Filters:** a text contains the separate word "and".
+- **Filters:** `count` is 0, or a text contains the separate word "and".
 - **Iterators:** `count` is set, or `page_size` is 0. Returned when the first record is read.
 - **Item patches:** no field is set.
 - **`invoices().create` and `invoices().update`:** the invoice breaks one of the [rules Keez documents](https://app.keez.ro/help/api/invoice_create.html):
@@ -857,6 +857,16 @@ cargo test
 ```
 
 The tests run against a local mock server and need no Keez account. `cargo test` also compiles the examples in this README.
+
+### Staging tests
+
+A contract suite checks that Keez staging still answers the way the crate expects. It needs `KEEZ_STAGING_APP_ID`, `KEEZ_STAGING_CLIENT_EID` and `KEEZ_STAGING_SECRET` in the environment:
+
+```bash
+cargo test --test staging -- --ignored --test-threads=1
+```
+
+It creates an item and a few invoices, then deactivates, cancels or deletes them. It fails when the fields of an answer differ from `tests/fixtures/staging`, or when Keez starts accepting an invoice that the crate rejects on purpose. It only sends an email if `KEEZ_STAGING_EMAIL_TO` is set, to that address. CI does not run it, so that the credentials do not have to be stored as repository secrets: run it before each release.
 
 ### Releasing
 

@@ -44,7 +44,7 @@ impl ItemOrderProperty {
 pub struct ItemFilterParams {
     /// Position of the first record to return, starting at 0.
     pub offset: Option<u32>,
-    /// Number of records to return. Keez returns all of them by default.
+    /// Number of records to return, at least 1. Keez returns all of them by default.
     pub count: Option<u32>,
     /// Exact name, as Keez stores it: without Romanian accents, e.g. `curatenie`.
     pub name: Option<String>,
