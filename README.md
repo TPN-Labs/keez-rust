@@ -858,6 +858,16 @@ cargo test
 
 The tests run against a local mock server and need no Keez account. `cargo test` also compiles the examples in this README.
 
+### Staging tests
+
+A contract suite checks that Keez staging still answers the way the crate expects. It needs `KEEZ_STAGING_APP_ID`, `KEEZ_STAGING_CLIENT_EID` and `KEEZ_STAGING_SECRET` in the environment:
+
+```bash
+cargo test --test staging -- --ignored --test-threads=1
+```
+
+It creates an item and a few invoices, then deactivates, cancels or deletes them. It fails when the fields of an answer differ from `tests/fixtures/staging`, or when Keez starts accepting an invoice that the crate rejects on purpose. It only sends an email if `KEEZ_STAGING_EMAIL_TO` is set, to that address. CI does not run it, so that the credentials do not have to be stored as repository secrets: run it before each release.
+
 ### Releasing
 
 1. In [CHANGELOG.md](https://github.com/TPN-Labs/keez-rust/blob/main/CHANGELOG.md), rename "Unreleased" to the new version with its date, add a new empty "Unreleased" above it, and update the links at the end.
