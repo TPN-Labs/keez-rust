@@ -221,7 +221,9 @@ impl InvoiceClient<'_> {
 
     /// Downloads an invoice as PDF, with the file name sent by Keez.
     ///
-    /// An answer that is not a PDF is an [`Error::Api`], even if its status is a success.
+    /// A successful answer that neither starts like a PDF nor is labelled
+    /// `application/pdf`, or that is empty, is an [`Error::Api`]. The label alone
+    /// is trusted, so the data is not guaranteed to be a readable PDF.
     pub async fn download_pdf_file(&self, invoice_id: &str) -> Result<InvoicePdfFile, Error> {
         let reply = self
             .client
