@@ -236,6 +236,36 @@ async fn concurrent_calls_share_a_failed_token_refresh() {
     assert_eq!(token_requests(&server).await, 3);
 }
 
+/// They have no `source` that could tell what went wrong.
+#[tokio::test]
+async fn calls_that_share_a_failed_token_refresh_name_its_cause() {
+    let server = MockServer::start().await;
+    let response = ResponseTemplate::new(200).set_delay(Duration::from_secs(5));
+    mock_token_answer(&server, u64::MAX, response).await;
+    let client = builder(&server)
+        .timeout(Some(Duration::from_millis(200)))
+        .max_retries(0)
+        .build()
+        .unwrap();
+
+    let mut shared = 0;
+    for result in join_all((0..3).map(|_| call(&client))).await {
+        match result.unwrap_err() {
+            Error::Auth {
+                source: Some(source),
+                ..
+            } => assert!(source.is_timeout()),
+            Error::Auth { message, .. } => {
+                assert!(message.contains("timed out"), "{message}");
+                shared += 1;
+            }
+            error => panic!("{error:?}"),
+        }
+    }
+    assert_eq!(shared, 2);
+    assert_eq!(token_requests(&server).await, 1);
+}
+
 #[tokio::test]
 async fn an_unusable_token_response_names_the_problem_without_the_body() {
     const NO_TOKEN: &str = "access_token is missing or not a string";
@@ -327,6 +357,23 @@ async fn the_lifetime_starts_when_the_token_is_requested() {
     assert_eq!(token_requests(&server).await, 2);
 }
 
+/// Otherwise each of them would send its own token request after the previous one.
+#[tokio::test]
+async fn concurrent_calls_share_a_token_that_is_outdated_when_it_arrives() {
+    let server = MockServer::start().await;
+    let response = ResponseTemplate::new(200)
+        .set_body_json(json!({"access_token": "t", "expires_in": 0.1}))
+        .set_delay(Duration::from_millis(300));
+    mock_token_answer(&server, u64::MAX, response).await;
+    mock(&server, "GET", ITEMS, 200, json!([])).await;
+    let client = builder(&server).build().unwrap();
+
+    for result in join_all((0..5).map(|_| call(&client))).await {
+        result.unwrap();
+    }
+    assert_eq!(token_requests(&server).await, 1);
+}
+
 #[tokio::test]
 async fn a_rejected_token_is_replaced_and_the_request_repeated_once() {
     for verb in ["GET", "POST"] {
@@ -368,15 +415,22 @@ async fn a_second_401_is_returned() {
 /// The status is enough to know that the request was not processed.
 #[tokio::test]
 async fn a_401_counts_even_if_the_rest_of_the_answer_is_lost() {
-    let (url, requests) = counting_cut_off_server("HTTP/1.1 401 No\r\nContent-Length: 9\r\n\r\n{");
-    let client = KeezClient::builder("app-id", "client-eid", "s3cret", Environment::Staging)
-        .base_url(url)
-        .build()
-        .unwrap();
-    let item = CreateItemRequest::default();
-    let error = client.items().create(&item).await.unwrap_err();
-    assert_eq!(error.status().unwrap(), 401);
-    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    for verb in ["GET", "POST"] {
+        let (url, requests) =
+            counting_cut_off_server("HTTP/1.1 401 No\r\nContent-Length: 9\r\n\r\n{");
+        let client = KeezClient::builder("app-id", "client-eid", "s3cret", Environment::Staging)
+            .base_url(url)
+            .retry_base_delay(Duration::ZERO)
+            .build()
+            .unwrap();
+        let item = CreateItemRequest::default();
+        let result = match verb {
+            "GET" => call(&client).await,
+            _ => client.items().create(&item).await.map(drop),
+        };
+        assert_eq!(result.unwrap_err().status().unwrap(), 401);
+        assert_eq!(requests.load(Ordering::SeqCst), 2, "{verb}");
+    }
 }
 
 #[tokio::test]

@@ -25,7 +25,7 @@ pub enum Error {
         /// HTTP status, if Keez answered.
         status: Option<StatusCode>,
         /// Underlying transport error, if any. Not set for the calls that were waiting for a
-        /// token requested by another one.
+        /// token requested by another one: their `message` includes its causes instead.
         source: Option<reqwest::Error>,
     },
 

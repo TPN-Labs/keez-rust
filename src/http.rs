@@ -46,7 +46,8 @@ impl RetryPolicy {
     /// no complete answer.
     ///
     /// HTTP 500 is never retried: Keez reports validation errors with it, so the
-    /// same request would only be rejected again.
+    /// same request would only be rejected again. Neither is HTTP 401, even if the rest
+    /// of the answer is lost: the same credentials would only be rejected again.
     ///
     /// A rate-limited request was never processed, so it is always safe to
     /// repeat. After another failure Keez may already have applied it (e.g.
@@ -61,7 +62,7 @@ impl RetryPolicy {
         let status = status.map(|s| s.as_u16());
         let transient = match status {
             Some(429 | 502 | 503 | 504) => true,
-            Some(500) => false,
+            Some(401 | 500) => false,
             _ => lost,
         };
         let repeatable =
