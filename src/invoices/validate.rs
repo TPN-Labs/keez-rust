@@ -5,6 +5,7 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
 use super::body::round_amount;
+use super::currency::check_currencies;
 use super::request::{
     DiscountType, InvoiceLineItem, InvoicePartner, InvoiceRequestV2, InvoiceStorno,
 };
@@ -28,9 +29,11 @@ pub(super) fn validate_invoice(invoice: &InvoiceRequestV2) -> Result<(), Error> 
     );
     if invoice.items.is_empty() {
         problems.push("items must contain at least one line");
-    }
-    for (index, line) in invoice.items.iter().enumerate() {
-        check_line(&mut problems, &format!("items[{index}]"), line, invoice);
+    } else {
+        for (index, line) in invoice.items.iter().enumerate() {
+            check_line(&mut problems, &format!("items[{index}]"), line, invoice);
+        }
+        check_currencies(&mut problems, invoice);
     }
     problems.into_result("invoice")
 }

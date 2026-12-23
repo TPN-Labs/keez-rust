@@ -10,22 +10,6 @@ use serde_json::{Value, json};
 use wiremock::matchers::method;
 use wiremock::{Mock, ResponseTemplate};
 
-const INVOICES: &str = "/client-eid/invoices";
-
-/// The body that both `create` and `update` send for `request`.
-async fn sent(request: &InvoiceRequestV2) -> Value {
-    let (server, client) = setup().await;
-    mock(&server, "POST", INVOICES, 201, json!({"externalId": "inv"})).await;
-    client.invoices().create(request).await.unwrap();
-    let created = sent_body(&server).await;
-
-    let (server, client) = setup().await;
-    mock(&server, "PUT", &format!("{INVOICES}/inv"), 200, json!({})).await;
-    client.invoices().update("inv", request).await.unwrap();
-    assert_eq!(sent_body(&server).await, created);
-    created
-}
-
 /// Asserts that `actual` has every field of `expected`, comparing numbers by value.
 fn assert_contains(actual: &Value, expected: &Value) {
     match (actual, expected) {
@@ -149,34 +133,6 @@ async fn adds_up_amounts_exactly() {
     let text = String::from_utf8(requests[0].body.clone()).unwrap();
     // As written, not just as parsed: 0.1 + 0.2 must not become 0.30000000000000004.
     assert!(text.contains(r#""netAmount":0.3,"#), "{text}");
-}
-
-/// Sending them without the currency they are in would bill the wrong amounts.
-#[tokio::test]
-async fn currency_amounts_are_not_sent() {
-    let amount = Some(dec!(20));
-    let mut request = invoice(vec![InvoiceLineItem {
-        unit_price_currency: amount,
-        original_net_amount_currency: amount,
-        original_vat_amount_currency: amount,
-        net_amount_currency: amount,
-        vat_amount_currency: amount,
-        gross_amount_currency: amount,
-        excise_amount_currency: amount,
-        discount_net_value_currency: amount,
-        discount_vat_value_currency: amount,
-        discount_gross_value_currency: amount,
-        ..line()
-    }]);
-    request.exchange_rate = Some(dec!(4.9767));
-
-    let body = sent(&request).await;
-    assert_eq!(body["exchangeRate"], 4.9767);
-    for object in [&body, &body["invoiceDetails"][0]] {
-        for key in object.as_object().unwrap().keys() {
-            assert!(!key.ends_with("Currency"), "{key}");
-        }
-    }
 }
 
 #[tokio::test]
@@ -496,6 +452,12 @@ fn docs_request(body: &Value) -> InvoiceRequestV2 {
         discount_net_value: amount(&line["discountNetValue"]),
         discount_vat_value: amount(&line["discountVatValue"]),
         discount_gross_value: amount(&line["discountGrossValue"]),
+        unit_price_currency: amount(&line["unitPriceCurrency"]),
+        original_net_amount_currency: amount(&line["originalNetAmountCurrency"]),
+        original_vat_amount_currency: amount(&line["originalVatAmountCurrency"]),
+        net_amount_currency: amount(&line["netAmountCurrency"]),
+        vat_amount_currency: amount(&line["vatAmountCurrency"]),
+        gross_amount_currency: amount(&line["grossAmountCurrency"]),
         ..Default::default()
     });
     InvoiceRequestV2 {
@@ -503,6 +465,8 @@ fn docs_request(body: &Value) -> InvoiceRequestV2 {
         discount_type: discount_type(&body["discountType"]),
         discount_percent: amount(&body["discountPercent"]),
         storno: serde_json::from_value(body["storno"].clone()).unwrap(),
+        reference_currency_code: body["referenceCurrencyCode"].as_str().map(Into::into),
+        exchange_rate: amount(&body["exchangeRate"]),
         ..InvoiceRequestV2::new(
             body["series"].as_str().unwrap(),
             date(&body["documentDate"]),
@@ -523,6 +487,14 @@ async fn sends_the_examples_of_the_keez_docs() {
         (
             "RON_RON",
             include_str!("fixtures/keez-docs/example_RON_RON.json"),
+        ),
+        (
+            "EUR_RON",
+            include_str!("fixtures/keez-docs/example_EUR_RON.json"),
+        ),
+        (
+            "EUR_EUR",
+            include_str!("fixtures/keez-docs/example_EUR_EUR.json"),
         ),
         (
             "discount_details_percent",
@@ -562,6 +534,9 @@ async fn sends_the_examples_of_the_keez_docs() {
         let add_excise = |object: &mut Value| {
             let fields = object.as_object_mut().unwrap();
             fields.insert("exciseAmount".into(), json!(0));
+            if fields.contains_key("netAmountCurrency") {
+                fields.insert("exciseAmountCurrency".into(), json!(0));
+            }
             fields.retain(|_, value| !value.is_null());
         };
         add_excise(&mut example);

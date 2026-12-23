@@ -189,7 +189,7 @@ println!("Created invoice with external ID: {invoice_id}");
 # }
 ```
 
-For other currencies, set `currency_code` and give all amounts in that currency: Keez bills them as they are, so RON amounts on a EUR invoice would be billed as EUR. The `*_currency` amounts are not sent yet. `InvoiceRequest` is a simpler, single-item alternative kept for parity with keez-node.
+For other currencies, set `currency_code` and give all amounts in that currency, without an `exchange_rate`: Keez bills them as they are, so RON amounts on a EUR invoice would be billed as EUR. For amounts in two currencies, such as a RON invoice priced in EUR, also set `reference_currency_code` to the second currency, `exchange_rate`, and the `*_currency` amounts of the lines, which are in that second currency. `InvoiceRequest` is a simpler, single-item alternative kept for parity with keez-node.
 
 ### Filtering invoices
 

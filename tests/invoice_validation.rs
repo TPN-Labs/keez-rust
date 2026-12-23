@@ -2,7 +2,7 @@ mod common;
 
 use common::*;
 use keez_invoicing::{
-    DiscountType, Error, InvoiceLineItem, InvoicePartner, InvoiceRequestV2, InvoiceStorno, Partner,
+    DiscountType, InvoiceLineItem, InvoicePartner, InvoiceRequestV2, InvoiceStorno, Partner,
 };
 use rust_decimal::dec;
 use serde_json::json;
@@ -40,25 +40,6 @@ fn percent_off(percent: Option<rust_decimal::Decimal>) -> InvoiceRequestV2 {
         discount_percent: percent,
         ..valid()
     }
-}
-
-/// Asserts that `create` and `update` report exactly `expected`, without sending anything.
-async fn assert_problems(request: &InvoiceRequestV2, expected: &[&str]) {
-    let (server, client) = setup().await;
-    let invoices = client.invoices();
-    for error in [
-        invoices.create(request).await.unwrap_err(),
-        invoices.update("inv", request).await.unwrap_err(),
-    ] {
-        assert!(matches!(error, Error::Validation { .. }), "{error:?}");
-        assert_eq!(error.problems(), expected);
-        assert_eq!(
-            error.to_string(),
-            format!("Invalid invoice: {}", expected.join("; "))
-        );
-    }
-    // Not even for a token.
-    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 async fn assert_accepted(request: &InvoiceRequestV2) {
