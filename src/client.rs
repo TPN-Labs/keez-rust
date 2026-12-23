@@ -72,6 +72,7 @@ impl KeezClientBuilder {
     ///
     /// PDF downloads are always given at least 60 seconds. To limit a whole call,
     /// retries included, wrap it in `tokio::time::timeout`.
+    /// [`build`](Self::build) rejects a limit of zero, which no request could meet.
     pub fn timeout(mut self, timeout: Option<Duration>) -> Self {
         self.timeout = timeout;
         self
@@ -129,6 +130,9 @@ impl KeezClientBuilder {
         }
         if self.secret.trim().is_empty() {
             problems.push("secret must be a non-empty string");
+        }
+        if self.timeout.is_some_and(|timeout| timeout.is_zero()) {
+            problems.push("timeout must be longer than zero, or None for no limit");
         }
         let base_url = Url::parse(&self.base_url)
             .map_err(|e| e.to_string())
