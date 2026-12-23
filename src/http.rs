@@ -46,7 +46,8 @@ impl RetryPolicy {
     /// no complete answer.
     ///
     /// HTTP 500 is never retried: Keez reports validation errors with it, so the
-    /// same request would only be rejected again.
+    /// same request would only be rejected again. Neither is HTTP 401, even if the rest
+    /// of the answer is lost: the same credentials would only be rejected again.
     ///
     /// A rate-limited request was never processed, so it is always safe to
     /// repeat. After another failure Keez may already have applied it (e.g.
@@ -61,7 +62,7 @@ impl RetryPolicy {
         let status = status.map(|s| s.as_u16());
         let transient = match status {
             Some(429 | 502 | 503 | 504) => true,
-            Some(500) => false,
+            Some(401 | 500) => false,
             _ => lost,
         };
         let repeatable =
@@ -176,7 +177,7 @@ fn retry_after(status: StatusCode, headers: &HeaderMap, now: SystemTime) -> Dura
         .unwrap_or_default()
 }
 
-pub(crate) async fn read(mut response: Response) -> Result<Answer, SendError> {
+async fn read(mut response: Response) -> Result<Answer, SendError> {
     let status = response.status();
     let headers = std::mem::take(response.headers_mut());
     match response.bytes().await {
@@ -294,7 +295,6 @@ mod tests {
         }
     }
 
-    /// Tested here because no API call asks for it.
     #[tokio::test]
     async fn requests_that_are_always_safe_to_repeat_are_retried_whatever_the_method() {
         let policy = RetryPolicy {
