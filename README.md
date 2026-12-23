@@ -749,6 +749,7 @@ Before you repeat a write, such as creating an invoice, check whether it went th
 - an `Error::Network`
 - an `Error::Api` with status 502, 503 or 504, which comes from a gateway in front of Keez
 - an `Error::Decode`, or an `Error::Api` with a 2xx status: Keez accepted the request, but its answer was unusable, e.g. because it lacks the ID of what was created
+- any error except an `Error::Validation`, if `retry_non_idempotent_requests` is on: the error is that of the last attempt, and an earlier one may have been applied
 
 See also [Avoiding duplicate invoices](#avoiding-duplicate-invoices).
 
@@ -790,16 +791,20 @@ Then change your code. The compiler does not report the rows marked with \*:
 |------------|---------|
 | `Error::Config` | Match `Error::Validation` |
 | `Error::Api { .. }` | Match `Error::Api(e)` and read the fields of the `ApiError`, e.g. `e.status`. Timeouts and lost connections are now an `Error::Network` |
+| `message` of an `Error::Api` \* | Do not compare it with a text from Keez. It now starts with what failed, e.g. `Failed to create item: `, and can include more reasons. Use `code` and `details` of the `ApiError` instead |
+| `error.status()` \* | Do not take a status to mean that Keez rejected the request. It used to be `None` if Keez accepted the request but its answer was unusable, or if the connection was lost after the status had arrived. It is now that status, e.g. 201. See [When a write may have been applied](#when-a-write-may-have-been-applied) |
 | `operation` of an error \* | Expect the name of the method, e.g. `invoices.create` instead of `create invoice` |
 | `Error::Decode` for a bad token response \* | Expect an `Error::Auth` |
 | `retry_delay` | Call `retry_base_delay`. It is now the longest random delay before the first retry, not a fixed one |
 | Retries on HTTP 500 \* | Do not expect them. Keez uses this status for validation errors, so it is no longer retried |
-| `InvoiceRequest` | Use `InvoiceRequestV2` with one line. The dates are required |
+| `InvoiceRequest` | Use `InvoiceRequestV2` with one line. The dates are required; they used to default to today |
+| `InvoiceRequest` without a `quantity` \* | Set the `quantity` of the line to 1. It used to default to 1, but `InvoiceLineItem::default()` has 0, which the crate does not reject |
 | `invoices().create(invoice)` | Pass a reference: `create(&invoice)` |
 | `InvoiceRequestV2 { .. }` with every field | Start from `InvoiceRequestV2::new`, and set the optional fields with struct update syntax |
 | `partner: Partner { .. }` | `partner` is an `InvoicePartner`: add `.into()` to the `Partner`. `InvoiceRequestV2::new` converts it itself |
 | `Partner`, `InvoiceFilterParams` or `ItemFilterParams` with every field | Add `..Default::default()`, because they have new fields |
-| `*_currency` amounts \* | Set `reference_currency_code` to their currency, and `exchange_rate`. If all amounts are in one currency, leave out all three. See [Foreign currency invoices](#foreign-currency-invoices) |
+| `exchange_rate` or `*_currency` amounts \* | Change these invoices as described in [Changing foreign currency invoices](#changing-foreign-currency-invoices) |
+| `net_amount`, `vat_amount` and `gross_amount` of a fetched invoice \* | Check `currency_code` before you add them up. They are in the currency of the invoice, although the documentation of 0.1.0 said RON |
 | `InvoiceFilterParams.status` | Pass an `InvoiceStatus`. `Cancelled` is `InvoiceStatus::Canceled` |
 | `"Cancelled"` in the `status` of a response \* | Compare with `"Canceled"`, which is what Keez returns |
 | `PaymentType::MealVoucher` | Use another payment type: Keez does not have this one |
@@ -814,6 +819,17 @@ Then change your code. The compiler does not report the rows marked with \*:
 | Invalid input \* | Expect an `Error::Validation`: invalid IDs, recipients, filters, invoices and client options are rejected before a request is sent. See [Input validation](#input-validation) |
 
 [CHANGELOG.md](https://github.com/TPN-Labs/keez-rust/blob/main/CHANGELOG.md) has the complete list, with the pull request of each change.
+
+### Changing foreign currency invoices
+
+0.1.0 asked for RON in the plain amounts, and for the currency of the invoice in the `*_currency` amounts. The crate now rejects that. For an invoice in EUR:
+
+- **Partner in Romania:** set `currency_code` to `RON` and `reference_currency_code` to `EUR`. Keep the `exchange_rate` and the amounts, with `unit_price` in RON and all the `*_currency` amounts on every line.
+- **Partner abroad:** move the EUR amounts to the plain fields, including `unit_price`, and leave out `exchange_rate` and the `*_currency` amounts.
+
+**Do not only set `reference_currency_code` to `RON`.** The crate accepts that, because it cannot see that the plain amounts are still in RON, and an invoice for 100 EUR is billed as 482 EUR.
+
+If your plain amounts already were in `currency_code`, see [Foreign currency invoices](#foreign-currency-invoices) for the fields to set.
 
 ## Differences from keez-node
 

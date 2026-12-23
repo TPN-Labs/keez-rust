@@ -20,8 +20,8 @@ The version corresponds to [keez-node 2.0.0](https://github.com/TPN-Labs/keez-no
   ([#10](https://github.com/TPN-Labs/keez-rust/pull/10)).
 - An invoice with two currencies is rejected if it lacks a positive `exchange_rate` or a required `*_currency` amount
   ([#10](https://github.com/TPN-Labs/keez-rust/pull/10)).
-- The single-item `InvoiceRequest` is removed. `invoices().create` takes an `&InvoiceRequestV2`
-  ([#5](https://github.com/TPN-Labs/keez-rust/pull/5)).
+- The single-item `InvoiceRequest` is removed. `invoices().create` takes an `&InvoiceRequestV2`, where the dates and the
+  quantity no longer default to today and 1 ([#5](https://github.com/TPN-Labs/keez-rust/pull/5)).
 - `InvoiceRequestV2::partner` is an `InvoicePartner`. Use `.into()` on a `Partner`
   ([#5](https://github.com/TPN-Labs/keez-rust/pull/5)).
 - `InvoiceRequestV2` and `Partner` have new fields ([#5](https://github.com/TPN-Labs/keez-rust/pull/5),
@@ -30,6 +30,11 @@ The version corresponds to [keez-node 2.0.0](https://github.com/TPN-Labs/keez-no
   `..Default::default()`.
 - `Error::Config` is replaced by `Error::Validation`, and `Error::Api` holds an `ApiError`. A missing or incomplete answer
   is an `Error::Network` instead of an `Error::Api`. `Error::Decode` has the new fields `message` and `status`
+  ([#4](https://github.com/TPN-Labs/keez-rust/pull/4)).
+- The `message` of an `Error::Api` starts with what failed, e.g. `Failed to create item: `. It used to be only the text from
+  Keez ([#4](https://github.com/TPN-Labs/keez-rust/pull/4)).
+- `Error::status` also returns the HTTP status if Keez accepted the request but its answer was unusable, or if the
+  connection was lost after the status had arrived. It used to be `None`
   ([#4](https://github.com/TPN-Labs/keez-rust/pull/4)).
 - The `operation` of an error is the name of the method, e.g. `invoices.create` instead of `create invoice`
   ([#4](https://github.com/TPN-Labs/keez-rust/pull/4)).
