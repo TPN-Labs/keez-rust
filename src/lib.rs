@@ -10,6 +10,15 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! The methods are grouped by resource: [`KeezClient::invoices`], [`KeezClient::items`] and
+//! [`KeezClient::nomenclature`]. Use [`KeezClient::builder`] to change the retries and the timeout.
+//!
+//! Every call can fail with an [`Error`]. Invalid input is an [`Error::Validation`], and is
+//! rejected before any request is sent.
+//!
+//! The [README](https://github.com/TPN-Labs/keez-rust#readme) has examples of storno, discounted
+//! and foreign currency invoices, and explains how to upgrade from version 0.1.
 
 #![warn(missing_docs)]
 
