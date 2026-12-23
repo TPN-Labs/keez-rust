@@ -27,7 +27,7 @@ enum Currencies {
 
 impl Currencies {
     fn of(invoice: &InvoiceRequestV2) -> Self {
-        let currency = invoice.currency_code.as_str();
+        let currency = invoice.currency_code.trim();
         let reference = reference_currency(invoice);
         if !is_foreign(currency) && !reference.is_some_and(is_foreign) {
             Self::Local
@@ -43,11 +43,13 @@ fn is_foreign(currency_code: &str) -> bool {
     !currency_code.is_empty() && !currency_code.eq_ignore_ascii_case(LOCAL_CURRENCY)
 }
 
-/// The reference currency, unless it is empty.
+/// The reference currency, unless it is blank. Without the spaces around it, which would make
+/// the invoice's own currency look like a second one.
 pub(super) fn reference_currency(invoice: &InvoiceRequestV2) -> Option<&str> {
     invoice
         .reference_currency_code
         .as_deref()
+        .map(str::trim)
         .filter(|code| !code.is_empty())
 }
 

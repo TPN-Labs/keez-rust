@@ -614,18 +614,20 @@ mod one_foreign_currency {
                 ..in_eur(vec![with_ron_amounts()])
             },
         ] {
-            for reference in [None, Some(String::new())] {
+            for reference in [None, Some(""), Some("  ")] {
                 let request = InvoiceRequestV2 {
-                    reference_currency_code: reference,
+                    reference_currency_code: reference.map(Into::into),
                     ..request.clone()
                 };
                 assert_problems(&request, &[NO_REFERENCE]).await;
             }
-            let request = InvoiceRequestV2 {
-                reference_currency_code: Some("eur".into()),
-                ..request
-            };
-            assert_problems(&request, &[SAME_REFERENCE]).await;
+            for reference in ["eur", " EUR "] {
+                let request = InvoiceRequestV2 {
+                    reference_currency_code: Some(reference.into()),
+                    ..request.clone()
+                };
+                assert_problems(&request, &[SAME_REFERENCE]).await;
+            }
         }
     }
 
@@ -693,7 +695,7 @@ mod ron_only {
 
     #[tokio::test]
     async fn sends_no_currency_amounts() {
-        for reference in [None, Some(""), Some("RON"), Some("ron")] {
+        for reference in [None, Some(""), Some(" "), Some("RON"), Some("ron")] {
             for exchange_rate in [None, Some(dec!(1))] {
                 let request = InvoiceRequestV2 {
                     reference_currency_code: reference.map(Into::into),
@@ -706,7 +708,7 @@ mod ron_only {
                 assert_eq!(currency_keys(&body), [""; 0]);
                 assert_eq!(
                     body.get("referenceCurrencyCode").and_then(Value::as_str),
-                    reference.filter(|code| !code.is_empty())
+                    reference.filter(|code| !code.trim().is_empty())
                 );
                 assert_eq!(body.get("exchangeRate").is_some(), exchange_rate.is_some());
             }
@@ -720,6 +722,16 @@ mod ron_only {
             ..invoice(vec![line()])
         };
         assert_eq!(sent(&request).await["exchangeRate"], 4.9767);
+    }
+
+    /// A blank reference names no currency.
+    #[tokio::test]
+    async fn rejects_a_foreign_price_with_a_blank_reference() {
+        let request = InvoiceRequestV2 {
+            reference_currency_code: Some(" ".into()),
+            ..ron_priced_in_eur(vec![priced_in_eur()])
+        };
+        assert_problems(&request, &[UNNAMED_CURRENCY]).await;
     }
 
     /// The foreign price would be lost without the name of its currency.

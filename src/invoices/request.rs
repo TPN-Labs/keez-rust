@@ -301,7 +301,9 @@ pub struct InvoiceRequestV2 {
     /// EUR, or `RON` for a EUR invoice that also shows RON amounts.
     ///
     /// Leave it out when all amounts are in `currency_code`. Keez then drops the exchange rate
-    /// and the `*_currency` amounts, so an invoice that has them without it is rejected.
+    /// and the `*_currency` amounts, so an invoice in a foreign currency that has either without
+    /// it is rejected. A RON invoice is only rejected if it has both, with the amounts on a line:
+    /// otherwise its `*_currency` amounts are left out without an error.
     pub reference_currency_code: Option<String>,
     /// Rate between `currency_code` and `reference_currency_code`, in RON per unit of the
     /// foreign currency. Required when the two differ, otherwise left out.
