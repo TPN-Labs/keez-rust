@@ -42,6 +42,7 @@ pub struct KeezClientBuilder {
     secret: String,
     base_url: String,
     retry: RetryPolicy,
+    timeout: Option<Duration>,
 }
 
 impl KeezClientBuilder {
@@ -51,13 +52,33 @@ impl KeezClientBuilder {
         self
     }
 
-    /// Delay before the first retry, doubled for each further one. Defaults to 1 second.
-    pub fn retry_delay(mut self, delay: Duration) -> Self {
-        self.retry.initial_delay = delay;
+    /// Longest random delay before the first retry, doubled for each further one.
+    /// Defaults to 1 second.
+    ///
+    /// The delay is added to the time that Keez asks for in `Retry-After`.
+    pub fn retry_base_delay(mut self, delay: Duration) -> Self {
+        self.retry.base_delay = delay;
         self
     }
 
-    /// Also retry POST and PATCH on 5xx responses and network errors.
+    /// Longest delay before any retry, even if Keez asks for more in `Retry-After`.
+    /// Defaults to 30 seconds.
+    pub fn retry_max_delay(mut self, delay: Duration) -> Self {
+        self.retry.max_delay = delay;
+        self
+    }
+
+    /// Time limit for each attempt of a request. Defaults to 30 seconds; `None` is no limit.
+    ///
+    /// PDF downloads are always given at least 60 seconds. To limit a whole call,
+    /// retries included, wrap it in `tokio::time::timeout`.
+    /// [`build`](Self::build) rejects a limit of zero, which no request could meet.
+    pub fn timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Also retry POST and PATCH on HTTP 502, 503 and 504 and network errors.
     ///
     /// Off by default: Keez may have applied the request even though the client
     /// saw a failure, so a retry can, for example, create a second invoice.
@@ -75,8 +96,11 @@ impl KeezClientBuilder {
     /// Builds the client. No request is sent until the first API call.
     pub fn build(self) -> Result<KeezClient, Error> {
         let base_url = self.check()?;
-        let http = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
+        let mut http = reqwest::Client::builder();
+        if let Some(timeout) = self.timeout {
+            http = http.timeout(timeout);
+        }
+        let http = http
             .build()
             .map_err(|e| Error::validation(format!("Failed to create the HTTP client: {e}")))?;
         Ok(KeezClient {
@@ -86,6 +110,7 @@ impl KeezClientBuilder {
                 secret: self.secret,
                 base_url,
                 retry: self.retry,
+                timeout: self.timeout,
                 http,
                 token: Mutex::new(None),
             }),
@@ -105,6 +130,9 @@ impl KeezClientBuilder {
         }
         if self.secret.trim().is_empty() {
             problems.push("secret must be a non-empty string");
+        }
+        if self.timeout.is_some_and(|timeout| timeout.is_zero()) {
+            problems.push("timeout must be longer than zero, or None for no limit");
         }
         let base_url = Url::parse(&self.base_url)
             .map_err(|e| e.to_string())
@@ -127,6 +155,7 @@ impl fmt::Debug for KeezClientBuilder {
             .field("client_eid", &self.client_eid)
             .field("base_url", &self.base_url)
             .field("retry", &self.retry)
+            .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
 }
@@ -137,6 +166,8 @@ pub(crate) struct Inner {
     pub secret: String,
     pub base_url: Url,
     pub retry: RetryPolicy,
+    /// Also the default of `http`.
+    pub timeout: Option<Duration>,
     pub http: reqwest::Client,
     pub token: Mutex<Option<Token>>,
 }
@@ -185,9 +216,11 @@ impl KeezClient {
             base_url: environment.base_url().to_owned(),
             retry: RetryPolicy {
                 max_retries: 3,
-                initial_delay: Duration::from_secs(1),
+                base_delay: Duration::from_secs(1),
+                max_delay: Duration::from_secs(30),
                 retry_non_idempotent: false,
             },
+            timeout: Some(REQUEST_TIMEOUT),
         }
     }
 
@@ -229,7 +262,7 @@ impl KeezClient {
             operation,
             url: self.url(&segments),
             method,
-            timeout: REQUEST_TIMEOUT,
+            timeout: self.inner.timeout,
         }
     }
 
@@ -261,12 +294,13 @@ pub(crate) struct Request<'a> {
     operation: Operation,
     method: Method,
     url: Url,
-    timeout: Duration,
+    timeout: Option<Duration>,
 }
 
 impl Request<'_> {
-    pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
+    /// Gives the request at least this long, for answers that can take a while.
+    pub fn min_timeout(mut self, min: Duration) -> Self {
+        self.timeout = self.timeout.map(|timeout| timeout.max(min));
         self
     }
 
@@ -294,14 +328,15 @@ impl Request<'_> {
         let operation = self.operation;
         let result = inner
             .retry
-            .send(&self.method, || {
-                prepare(
-                    inner
-                        .http
-                        .request(self.method.clone(), self.url.clone())
-                        .bearer_auth(&token)
-                        .timeout(self.timeout),
-                )
+            .send(&self.method, false, || {
+                let request = inner
+                    .http
+                    .request(self.method.clone(), self.url.clone())
+                    .bearer_auth(&token);
+                prepare(match self.timeout {
+                    Some(timeout) => request.timeout(timeout),
+                    None => request,
+                })
             })
             .await;
         let error = match result {
@@ -405,46 +440,37 @@ pub(crate) struct Created {
 
 #[cfg(test)]
 mod tests {
-    use wiremock::matchers::method;
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
     use super::*;
 
-    /// Tested here because callers cannot change the timeout.
-    #[tokio::test]
-    async fn a_timeout_is_a_network_error() {
-        let server = MockServer::start().await;
-        let token = serde_json::json!({"access_token": "the-token", "expires_in": 3600});
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(token))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
-            .mount(&server)
-            .await;
-        let client = KeezClient::builder("app-id", "client-eid", "s3cret", Environment::Staging)
-            .base_url(server.uri())
-            .max_retries(0)
-            .build()
-            .unwrap();
-
-        let operation = Operation {
-            name: "items.get_all",
-            failure: "Failed to get all items",
+    /// The timeouts of an ordinary request and of one that needs at least a minute.
+    fn timeouts(
+        configure: impl Fn(KeezClientBuilder) -> KeezClientBuilder,
+    ) -> [Option<Duration>; 2] {
+        let builder = KeezClient::builder("app-id", "client-eid", "s3cret", Environment::Staging);
+        let client = configure(builder).build().unwrap();
+        let request = || {
+            let operation = Operation {
+                name: "items.get_all",
+                failure: "Failed to get all items",
+            };
+            client.scoped_request(operation, Method::GET, &["items"])
         };
-        let result = client
-            .scoped_request(operation, Method::GET, &["items"])
-            .timeout(Duration::from_millis(50))
-            .send()
-            .await;
-        match result {
-            Err(Error::Network { status, source, .. }) => {
-                assert_eq!(status, None);
-                assert!(source.is_timeout());
-            }
-            Err(error) => panic!("{error:?}"),
-            Ok(_) => panic!("the request did not time out"),
+        [
+            request().timeout,
+            request().min_timeout(Duration::from_secs(60)).timeout,
+        ]
+    }
+
+    #[test]
+    fn a_minimum_timeout_only_ever_allows_more_time() {
+        let seconds = |s| Some(Duration::from_secs(s));
+        assert_eq!(timeouts(|b| b), [seconds(30), seconds(60)]);
+        for (timeout, expected) in [
+            (seconds(5), [seconds(5), seconds(60)]),
+            (seconds(90), [seconds(90), seconds(90)]),
+            (None, [None, None]),
+        ] {
+            assert_eq!(timeouts(|b| b.timeout(timeout)), expected);
         }
     }
 }

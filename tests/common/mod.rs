@@ -2,6 +2,8 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use keez_invoicing::{
@@ -18,7 +20,7 @@ pub const API: &str = "/api/v1.0/public-api";
 pub fn builder(server: &MockServer) -> KeezClientBuilder {
     KeezClient::builder("app-id", "client-eid", "s3cret", Environment::Staging)
         .base_url(server.uri())
-        .retry_delay(Duration::from_millis(1))
+        .retry_base_delay(Duration::from_millis(1))
 }
 
 pub async fn mock_token(server: &MockServer, expires_in: u64) {
@@ -120,6 +122,13 @@ pub async fn sent_query(server: &MockServer) -> Vec<(String, String)> {
 ///
 /// `response` can be cut short, or empty for no answer at all.
 pub fn cut_off_server(response: &'static str) -> String {
+    counting_cut_off_server(response).0
+}
+
+/// Like [`cut_off_server`], and also counts the requests other than for tokens.
+pub fn counting_cut_off_server(response: &'static str) -> (String, Arc<AtomicUsize>) {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counter = requests.clone();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -134,11 +143,12 @@ pub fn cut_off_server(response: &'static str) -> String {
                 )
                 .unwrap();
             } else {
+                counter.fetch_add(1, Ordering::SeqCst);
                 stream.write_all(response.as_bytes()).unwrap();
             }
         }
     });
-    url
+    (url, requests)
 }
 
 /// Reads a whole request, since closing a connection with unread data can
