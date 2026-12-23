@@ -7,11 +7,11 @@ use reqwest::{Method, RequestBuilder, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
-use tracing::error;
+use tracing::{error, warn};
 
-use crate::auth::Token;
+use crate::auth::LastRefresh;
 use crate::error::{ApiError, Error, with_causes};
-use crate::http::{REQUEST_TIMEOUT, RetryPolicy, SendError};
+use crate::http::{Answer, REQUEST_TIMEOUT, RetryPolicy, SendError};
 use crate::validate::{Problems, path_id};
 use crate::{InvoiceClient, ItemClient, NomenclatureClient};
 
@@ -169,7 +169,7 @@ pub(crate) struct Inner {
     /// Also the default of `http`.
     pub timeout: Option<Duration>,
     pub http: reqwest::Client,
-    pub token: Mutex<Option<Token>>,
+    pub token: Mutex<Option<LastRefresh>>,
 }
 
 /// Client for the Keez API.
@@ -319,26 +319,30 @@ impl Request<'_> {
         self.execute(|request| request.json(body)).await
     }
 
+    /// Sends the request, including retries.
+    ///
+    /// Keez can reject a token before it expires, so on the first 401 the request is
+    /// repeated with a new one. This is safe for every method, because an
+    /// unauthorized request was never processed.
     async fn execute(
         self,
         prepare: impl Fn(RequestBuilder) -> RequestBuilder,
     ) -> Result<Reply, Error> {
-        let token = self.client.token().await?;
-        let inner = &self.client.inner;
         let operation = self.operation;
-        let result = inner
-            .retry
-            .send(&self.method, false, || {
-                let request = inner
-                    .http
-                    .request(self.method.clone(), self.url.clone())
-                    .bearer_auth(&token);
-                prepare(match self.timeout {
-                    Some(timeout) => request.timeout(timeout),
-                    None => request,
-                })
-            })
-            .await;
+        let token = self.client.token(None).await?;
+        let mut result = self.send_with(&token, &prepare).await;
+        let status = match &result {
+            Ok((status, ..)) => Some(*status),
+            Err(error) => error.status,
+        };
+        if status == Some(StatusCode::UNAUTHORIZED) {
+            warn!(
+                operation = operation.name,
+                "Keez rejected the token, repeating the request once with a new one"
+            );
+            let token = self.client.token(Some(&token)).await?;
+            result = self.send_with(&token, &prepare).await;
+        }
         let error = match result {
             Ok((status, headers, body)) if status.is_success() => {
                 return Ok(Reply {
@@ -371,6 +375,27 @@ impl Request<'_> {
         };
         error!("{error}");
         Err(error)
+    }
+
+    async fn send_with(
+        &self,
+        token: &str,
+        prepare: impl Fn(RequestBuilder) -> RequestBuilder,
+    ) -> Result<Answer, SendError> {
+        let inner = &self.client.inner;
+        inner
+            .retry
+            .send(&self.method, false, || {
+                let request = inner
+                    .http
+                    .request(self.method.clone(), self.url.clone())
+                    .bearer_auth(token);
+                prepare(match self.timeout {
+                    Some(timeout) => request.timeout(timeout),
+                    None => request,
+                })
+            })
+            .await
     }
 }
 

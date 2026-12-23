@@ -440,7 +440,7 @@ async fn token_errors_do_not_reveal_credentials() {
         (
             200,
             r#"{"access_token":"the-token","expires_in":"3600"}"#,
-            "Unexpected token response: expires_in is missing or not a whole number (HTTP 200)",
+            "Unexpected token response: expires_in is missing or not a positive number (HTTP 200)",
         ),
     ] {
         let server = MockServer::start().await;
@@ -472,6 +472,7 @@ async fn a_token_request_without_an_answer_does_not_reveal_the_secret() {
     });
     let client = KeezClient::builder("app-id", "client-eid", "s3cret", Environment::Staging)
         .base_url(url)
+        .retry_base_delay(Duration::ZERO)
         .build()
         .unwrap();
     let error = client.items().get_all(None).await.unwrap_err();

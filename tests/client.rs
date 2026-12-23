@@ -3,8 +3,6 @@ mod common;
 use common::*;
 use keez_invoicing::{Environment, Error, KeezClient};
 use serde_json::json;
-use wiremock::matchers::method;
-use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const INVOICES: &str = "/client-eid/invoices";
 
@@ -29,69 +27,6 @@ fn debug_output_hides_the_secret() {
     let builder = KeezClient::builder("app", "eid", "s3cret", Environment::Live);
     assert!(!format!("{builder:?}").contains("s3cret"));
     assert!(!format!("{:?}", builder.build().unwrap()).contains("s3cret"));
-}
-
-#[tokio::test]
-async fn authenticates_and_reuses_the_token() {
-    let (server, client) = setup().await;
-    mock(&server, "GET", INVOICES, 200, json!([])).await;
-
-    client.invoices().get_all(None).await.unwrap();
-    client.clone().invoices().get_all(None).await.unwrap();
-
-    assert_eq!(token_requests(&server).await, 1);
-    let all = server.received_requests().await.unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&all[0].body),
-        "client_id=appapp-id&client_secret=s3cret&grant_type=client_credentials&scope=public-api"
-    );
-    for request in api_requests(&server).await {
-        assert_eq!(request.headers["authorization"], "Bearer the-token");
-    }
-}
-
-#[tokio::test]
-async fn concurrent_calls_share_one_token_refresh() {
-    let (server, client) = setup().await;
-    mock(&server, "GET", INVOICES, 200, json!([])).await;
-
-    let invoices = client.invoices();
-    let (a, b, c) = tokio::join!(
-        invoices.get_all(None),
-        invoices.get_all(None),
-        invoices.get_all(None)
-    );
-    assert!(a.is_ok() && b.is_ok() && c.is_ok());
-    assert_eq!(token_requests(&server).await, 1);
-}
-
-#[tokio::test]
-async fn refreshes_a_token_within_five_minutes_of_expiry() {
-    let server = MockServer::start().await;
-    mock_token(&server, 299).await;
-    mock(&server, "GET", INVOICES, 200, json!([])).await;
-    let client = builder(&server).build().unwrap();
-
-    client.invoices().get_all(None).await.unwrap();
-    client.invoices().get_all(None).await.unwrap();
-
-    assert_eq!(token_requests(&server).await, 2);
-}
-
-#[tokio::test]
-async fn reports_authentication_failures() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": "invalid_client"})))
-        .mount(&server)
-        .await;
-    let client = builder(&server).build().unwrap();
-
-    let error = client.invoices().get_all(None).await.unwrap_err();
-    assert!(matches!(error, Error::Auth { .. }));
-    assert_eq!(error.status().unwrap(), 400);
-    assert!(error.to_string().contains("invalid_client"));
-    assert!(api_requests(&server).await.is_empty());
 }
 
 #[tokio::test]

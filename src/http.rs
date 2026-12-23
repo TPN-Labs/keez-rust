@@ -176,7 +176,7 @@ fn retry_after(status: StatusCode, headers: &HeaderMap, now: SystemTime) -> Dura
         .unwrap_or_default()
 }
 
-pub(crate) async fn read(mut response: Response) -> Result<Answer, SendError> {
+async fn read(mut response: Response) -> Result<Answer, SendError> {
     let status = response.status();
     let headers = std::mem::take(response.headers_mut());
     match response.bytes().await {
@@ -294,7 +294,6 @@ mod tests {
         }
     }
 
-    /// Tested here because no API call asks for it.
     #[tokio::test]
     async fn requests_that_are_always_safe_to_repeat_are_retried_whatever_the_method() {
         let policy = RetryPolicy {
