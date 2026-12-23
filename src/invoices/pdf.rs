@@ -18,8 +18,9 @@ pub struct InvoicePdfFile {
     /// File name sent by Keez, if any.
     ///
     /// Path separators, control characters and the characters Windows does not
-    /// allow (`< > : " | ? *`) are replaced with `_`, so it never contains a
-    /// folder or a drive and is safe to append to a path.
+    /// allow (`< > : " | ? *`) are replaced with `_`, and names that Windows
+    /// reserves for devices (such as `NUL.pdf`) are prefixed with it. So it never
+    /// contains a folder, a drive or a device, and is safe to append to a path.
     pub file_name: Option<String>,
     /// `Content-Type` as Keez sent it, if any.
     pub content_type: Option<String>,
@@ -140,8 +141,28 @@ fn latin1(bytes: &[u8]) -> String {
 fn safe_name(name: &str) -> Option<String> {
     let is_unsafe = |c: char| c.is_control() || r#"/\<>:"|?*"#.contains(c);
     let name = name.replace(is_unsafe, "_");
-    match name.trim() {
-        "" | "." | ".." => None,
-        name => Some(name.to_owned()),
+    let name = name.trim();
+    // Windows drops trailing dots and spaces, so "..." is no name there either.
+    if name.chars().all(|c| c == '.' || c.is_whitespace()) {
+        return None;
     }
+    let prefix = if is_windows_device(name) { "_" } else { "" };
+    Some(format!("{prefix}{name}"))
+}
+
+/// Whether Windows opens a device instead of a file. It ignores the case and
+/// everything after the first dot, so "nul.pdf" is one too.
+fn is_windows_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default();
+    let stem = stem.trim_end().to_ascii_uppercase();
+    let port = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || port.is_some_and(|port| {
+        let mut chars = port.chars();
+        matches!(chars.next(), Some('1'..='9' | '¹' | '²' | '³')) && chars.next().is_none()
+    })
 }
