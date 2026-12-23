@@ -198,11 +198,11 @@ For other currencies, set `exchange_rate` and fill in the `*_currency` amounts o
 ### Filtering invoices
 
 ```rust,no_run
-use keez_invoicing::InvoiceFilterParams;
+use keez_invoicing::{InvoiceFilterParams, InvoiceStatus};
 
 # async fn run(client: keez_invoicing::KeezClient) -> Result<(), keez_invoicing::Error> {
 let params = InvoiceFilterParams {
-    status: Some("Valid".into()), // or "Draft", "Cancelled"
+    status: Some(InvoiceStatus::Valid), // or Draft, Canceled
     from_date: Some(20260101),
     to_date: Some(20261231),
     count: Some(50),
