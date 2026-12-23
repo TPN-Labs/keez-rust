@@ -6,14 +6,22 @@ use std::time::{Duration, Instant};
 use common::*;
 use keez_invoicing::{CreateItemRequest, Environment, Error, KeezClient, PatchItemRequest};
 use serde_json::json;
-use wiremock::matchers::{method, path_regex};
+use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const ITEMS: &str = "/client-eid/items";
 const PAST_DATE: &str = "Wed, 31 Dec 2025 23:59:00 GMT";
 
-/// Answers every API request with `response`.
+/// Answers every API request with `response`, except the one that reads an item before it is
+/// patched.
 async fn answer(server: &MockServer, response: ResponseTemplate) {
+    let item = json!({"externalId": "i", "name": "n"});
+    Mock::given(method("GET"))
+        .and(path(format!("{API}{ITEMS}/i")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(item))
+        .with_priority(1)
+        .mount(server)
+        .await;
     Mock::given(path_regex(format!("^{API}/")))
         .respond_with(response)
         .mount(server)
@@ -23,22 +31,31 @@ async fn answer(server: &MockServer, response: ResponseTemplate) {
 /// Sends a request that the crate makes with `verb`.
 async fn call(client: &KeezClient, verb: &str) -> Result<(), Error> {
     let (items, item) = (client.items(), CreateItemRequest::default());
+    let patch = PatchItemRequest {
+        is_active: Some(false),
+        ..Default::default()
+    };
     match verb {
         "GET" => items.get_all(None).await.map(drop),
-        "PUT" => items.update("i", &item).await,
+        "PUT" => items.create_with_id("i", &item).await.map(drop),
         "DELETE" => client.invoices().delete("i").await,
         "POST" => items.create(&item).await.map(drop),
-        "PATCH" => items.patch("i", &PatchItemRequest::default()).await,
+        "PATCH" => items.patch("i", &patch).await,
         _ => panic!("no request uses {verb}"),
     }
 }
 
 /// How often a `verb` request is sent when Keez always answers `status`.
 async fn attempts(client: &KeezClient, server: &MockServer, verb: &str, status: u16) -> usize {
-    let before = api_requests(server).await.len();
+    let sent = async || {
+        let mut requests = api_requests(server).await;
+        requests.retain(|request| request.method.as_str() == verb);
+        requests.len()
+    };
+    let before = sent().await;
     let error = call(client, verb).await.unwrap_err();
     assert_eq!(error.status().unwrap(), status);
-    api_requests(server).await.len() - before
+    sent().await - before
 }
 
 /// How often a `verb` request is sent to a server that sends only part of an answer.

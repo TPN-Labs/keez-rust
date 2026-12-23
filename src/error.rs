@@ -26,6 +26,9 @@ pub enum Error {
     },
 
     /// Keez rejected a request, or the request could not be sent at all.
+    ///
+    /// With a 2xx status, Keez accepted the request, but its answer lacks the ID of what it
+    /// created. Do not repeat such a request: it would create a second one.
     #[error(transparent)]
     Api(Box<ApiError>),
 
@@ -100,7 +103,7 @@ impl Error {
     }
 }
 
-/// A request that Keez rejected.
+/// A request that Keez rejected, or answered without the ID it should contain.
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
 #[non_exhaustive]
@@ -142,6 +145,16 @@ impl ApiError {
         body: &[u8],
     ) -> Self {
         let message = format!("{failure}: {}", answer_reason(status, body));
+        Self::with_answer(operation, message, status, body)
+    }
+
+    /// For an answer that is described by `message`, whatever its status.
+    pub(crate) fn with_answer(
+        operation: &'static str,
+        message: String,
+        status: StatusCode,
+        body: &[u8],
+    ) -> Self {
         let decoded = body_text(body);
         // Proxies in front of Keez answer with other bodies, so no field is certain.
         let body: Value = serde_json::from_str(&decoded).unwrap_or_else(|_| decoded.into());
