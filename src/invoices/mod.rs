@@ -3,6 +3,7 @@ mod filter;
 mod pdf;
 mod request;
 mod response;
+mod validate;
 
 use futures_core::Stream;
 use reqwest::Method;
@@ -12,10 +13,11 @@ use self::body::InvoiceBody;
 pub use self::filter::{InvoiceFilterParams, InvoiceOrderProperty};
 pub use self::pdf::InvoicePdfFile;
 pub use self::request::{
-    DiscountType, InvoiceLineItem, InvoiceRequest, InvoiceRequestV2, Partner,
-    SendInvoiceEmailParams,
+    DiscountType, InvoiceLineItem, InvoicePartner, InvoiceRequestV2, InvoiceStorno, Partner,
+    PartnerReference, SendInvoiceEmailParams,
 };
 pub use self::response::{AllInvoicesResponse, InvoiceItem, InvoiceResponse, ShortInvoiceResponse};
+use self::validate::validate_invoice;
 use crate::Error;
 use crate::client::{Created, KeezClient, Operation};
 use crate::http::DOWNLOAD_TIMEOUT;
@@ -119,8 +121,13 @@ impl<'a> InvoiceClient<'a> {
 
     /// Creates an invoice and returns its external ID.
     ///
-    /// Accepts both `&InvoiceRequestV2` and the single-item `&InvoiceRequest`.
-    pub async fn create(&self, invoice: impl Into<InvoiceRequestV2>) -> Result<String, Error> {
+    /// Fails with [`Error::Validation`], before anything is sent, if the invoice is one that
+    /// Keez would reject.
+    ///
+    /// After a [network error](Error::Network), Keez may still have created the invoice. Set
+    /// [`number`](InvoiceRequestV2::number) to make this safe to repeat.
+    pub async fn create(&self, invoice: &InvoiceRequestV2) -> Result<String, Error> {
+        validate_invoice(invoice)?;
         let created: Created = self
             .client
             .scoped_request(
@@ -131,14 +138,20 @@ impl<'a> InvoiceClient<'a> {
                 Method::POST,
                 &["invoices"],
             )
-            .send_json(&InvoiceBody::from(invoice.into()))
+            .send_json(&InvoiceBody::from(invoice))
             .await?
             .json()?;
         Ok(created.external_id)
     }
 
     /// Replaces an invoice.
+    ///
+    /// Checks the invoice like [`create`](Self::create). An update without
+    /// [`storno`](InvoiceRequestV2::storno) or
+    /// [`supplier_location`](InvoiceRequestV2::supplier_location) clears them.
     pub async fn update(&self, invoice_id: &str, invoice: &InvoiceRequestV2) -> Result<(), Error> {
+        let invoice_id = path_id(invoice_id, "external ID")?;
+        validate_invoice(invoice)?;
         self.client
             .scoped_request(
                 Operation {
@@ -146,9 +159,9 @@ impl<'a> InvoiceClient<'a> {
                     failure: "Failed to update invoice",
                 },
                 Method::PUT,
-                &["invoices", path_id(invoice_id, "external ID")?],
+                &["invoices", invoice_id],
             )
-            .send_json(&InvoiceBody::from(invoice.clone()))
+            .send_json(&InvoiceBody::from(invoice))
             .await?;
         Ok(())
     }

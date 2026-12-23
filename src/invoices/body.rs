@@ -1,19 +1,21 @@
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use serde::Serialize;
 
-use super::request::{InvoiceLineItem, InvoiceRequestV2, Partner};
+use super::request::{
+    DiscountType, InvoiceLineItem, InvoicePartner, InvoiceRequestV2, InvoiceStorno,
+};
 use crate::{PaymentType, number};
 
 /// Invoice as Keez expects it: the header, its totals, and the lines.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct InvoiceBody {
-    series: String,
+pub(super) struct InvoiceBody<'a> {
+    series: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     number: Option<u64>,
     document_date: u32,
     due_date: u32,
-    currency_code: String,
+    currency_code: &'a str,
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "number::option::serialize"
@@ -22,15 +24,28 @@ pub(super) struct InvoiceBody {
     payment_type_id: PaymentType,
     vat_on_collection: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    comments: Option<String>,
-    partner: Partner,
+    comments: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    storno: Option<&'a InvoiceStorno>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supplier_location: Option<bool>,
+    partner: &'a InvoicePartner,
     #[serde(flatten)]
     totals: Totals,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    discount_type: Option<DiscountType>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "number::option::serialize"
+    )]
+    discount_percent: Option<Decimal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    discount_value_on_net: Option<bool>,
     invoice_details: Vec<InvoiceLineItem>,
 }
 
-macro_rules! totals {
-    (required: $($required:ident)*; optional: $($optional:ident)*; currency: $($currency:ident)*;) => {
+macro_rules! amounts {
+    (required: $($required:ident)*; optional: $($optional:ident)*;) => {
         /// Invoice totals, named like the line amounts they add up.
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
@@ -39,69 +54,91 @@ macro_rules! totals {
             $required: Decimal,)*
             $(#[serde(skip_serializing_if = "Option::is_none", serialize_with = "number::option::serialize")]
             $optional: Option<Decimal>,)*
-            $(#[serde(skip_serializing_if = "Option::is_none", serialize_with = "number::option::serialize")]
-            $currency: Option<Decimal>,)*
-            #[serde(skip_serializing_if = "Option::is_none")]
-            discount_value_on_net: Option<bool>,
         }
 
         impl Totals {
             fn of(lines: &[InvoiceLineItem]) -> Self {
                 Self {
                     $($required: lines.iter().map(|line| line.$required).sum(),)*
-                    // Lines without a discount count as zero.
+                    // Lines without the value count as zero.
                     $($optional: lines
                         .iter()
                         .filter_map(|line| line.$optional)
                         .reduce(|a, b| a + b),)*
-                    // A partial sum would be wrong, so every line must have the amount.
-                    $($currency: if lines.is_empty() {
-                        None
-                    } else {
-                        lines.iter().map(|line| line.$currency).sum()
-                    },)*
-                    discount_value_on_net: common_discount_basis(lines),
                 }
+            }
+        }
+
+        /// The line as sent to Keez, which takes amounts with 2 decimals.
+        fn line_body(line: &InvoiceLineItem) -> InvoiceLineItem {
+            InvoiceLineItem {
+                $($required: round_amount(line.$required),)*
+                $($optional: line.$optional.map(round_amount),)*
+                // Not sent, since the request cannot tell which currency they are in.
+                unit_price_currency: None,
+                original_net_amount_currency: None,
+                original_vat_amount_currency: None,
+                net_amount_currency: None,
+                vat_amount_currency: None,
+                gross_amount_currency: None,
+                excise_amount_currency: None,
+                discount_net_value_currency: None,
+                discount_vat_value_currency: None,
+                discount_gross_value_currency: None,
+                ..line.clone()
             }
         }
     };
 }
 
-totals! {
+amounts! {
     required: original_net_amount original_vat_amount net_amount vat_amount gross_amount excise_amount;
-    optional: discount_net_value discount_vat_value discount_gross_value
-        discount_net_value_currency discount_vat_value_currency discount_gross_value_currency;
-    currency: original_net_amount_currency original_vat_amount_currency
-        net_amount_currency vat_amount_currency gross_amount_currency excise_amount_currency;
+    optional: discount_net_value discount_vat_value discount_gross_value;
 }
 
-/// The discount basis shared by all discounted lines, if they agree on one.
-fn common_discount_basis(lines: &[InvoiceLineItem]) -> Option<bool> {
-    let mut bases = lines.iter().filter_map(|line| line.discount_value_on_net);
+/// Rounds to 2 decimals, half away from zero.
+pub(super) fn round_amount(amount: Decimal) -> Decimal {
+    amount.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
+}
+
+/// The discount basis shared by all discounted lines. A line that does not set it
+/// differs from those that do.
+fn shared_discount_basis(lines: &[InvoiceLineItem]) -> Option<bool> {
+    let mut bases = lines
+        .iter()
+        .filter(|line| line.discount_type.is_some())
+        .map(|line| line.discount_value_on_net);
     let first = bases.next()?;
-    bases.all(|basis| basis == first).then_some(first)
+    if bases.all(|basis| basis == first) {
+        first
+    } else {
+        None
+    }
 }
 
-impl From<InvoiceRequestV2> for InvoiceBody {
-    fn from(invoice: InvoiceRequestV2) -> Self {
-        let mut lines = invoice.items;
-        if invoice.currency_code == "RON" {
-            for line in &mut lines {
-                line.unit_price_currency.get_or_insert(line.unit_price);
-            }
-        }
+impl<'a> From<&'a InvoiceRequestV2> for InvoiceBody<'a> {
+    fn from(invoice: &'a InvoiceRequestV2) -> Self {
+        // The totals add up the rounded amounts, to agree with the lines that Keez gets.
+        let lines: Vec<_> = invoice.items.iter().map(line_body).collect();
         Self {
-            series: invoice.series,
+            series: &invoice.series,
             number: invoice.number,
             document_date: invoice.document_date,
             due_date: invoice.due_date,
-            currency_code: invoice.currency_code,
+            currency_code: &invoice.currency_code,
             exchange_rate: invoice.exchange_rate,
             payment_type_id: invoice.payment_type,
             vat_on_collection: invoice.vat_on_collection,
-            comments: invoice.comments,
-            partner: invoice.partner,
+            comments: invoice.comments.as_deref(),
+            storno: invoice.storno.as_ref(),
+            supplier_location: invoice.supplier_location,
+            partner: &invoice.partner,
             totals: Totals::of(&lines),
+            discount_type: invoice.discount_type,
+            discount_percent: invoice.discount_percent,
+            discount_value_on_net: invoice
+                .discount_value_on_net
+                .or_else(|| shared_discount_basis(&lines)),
             invoice_details: lines,
         }
     }

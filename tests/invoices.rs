@@ -2,8 +2,8 @@ mod common;
 
 use common::*;
 use keez_invoicing::{
-    DiscountType, InvoiceLineItem, InvoiceRequest, InvoiceRequestV2, MeasureUnit, Partner,
-    PaymentType,
+    Decimal, DiscountType, InvoiceLineItem, InvoicePartner, InvoiceRequestV2, InvoiceStorno,
+    MeasureUnit, Partner, PartnerReference, PaymentType,
 };
 use rust_decimal::dec;
 use serde_json::{Value, json};
@@ -12,30 +12,18 @@ use wiremock::{Mock, ResponseTemplate};
 
 const INVOICES: &str = "/client-eid/invoices";
 
-fn partner() -> Partner {
-    Partner {
-        is_legal_person: true,
-        partner_name: "DIGITAL KEEZ SRL".into(),
-        identification_number: Some("37888790".into()),
-        country_code: Some("RO".into()),
-        ..Default::default()
-    }
-}
+/// The body that both `create` and `update` send for `request`.
+async fn sent(request: &InvoiceRequestV2) -> Value {
+    let (server, client) = setup().await;
+    mock(&server, "POST", INVOICES, 201, json!({"externalId": "inv"})).await;
+    client.invoices().create(request).await.unwrap();
+    let created = sent_body(&server).await;
 
-fn invoice(items: Vec<InvoiceLineItem>) -> InvoiceRequestV2 {
-    InvoiceRequestV2 {
-        series: "SERIE".into(),
-        number: None,
-        document_date: 20260328,
-        due_date: 20260328,
-        currency_code: "RON".into(),
-        exchange_rate: None,
-        payment_type: PaymentType::BankTransfer,
-        partner: partner(),
-        items,
-        vat_on_collection: false,
-        comments: None,
-    }
+    let (server, client) = setup().await;
+    mock(&server, "PUT", &format!("{INVOICES}/inv"), 200, json!({})).await;
+    client.invoices().update("inv", request).await.unwrap();
+    assert_eq!(sent_body(&server).await, created);
+    created
 }
 
 /// Asserts that `actual` has every field of `expected`, comparing numbers by value.
@@ -127,100 +115,461 @@ async fn totals_match_the_documented_discount_example() {
     let first = &body["invoiceDetails"][0];
     assert_eq!(first["measureUnitId"], 1);
     assert_eq!(first["discountType"], "Value");
-    assert_eq!(first["unitPriceCurrency"], 10000);
-    // Absent rather than null, and not needed on a RON invoice.
-    for key in ["number", "comments", "exchangeRate", "netAmountCurrency"] {
+    // Absent rather than null.
+    for key in [
+        "number",
+        "comments",
+        "exchangeRate",
+        "storno",
+        "supplierLocation",
+        "discountType",
+        "discountPercent",
+    ] {
         assert!(body.get(key).is_none(), "{key}");
     }
 }
 
-/// Keez's documented example of a foreign currency invoice.
 #[tokio::test]
-async fn adds_up_foreign_currency_amounts_exactly() {
+async fn adds_up_amounts_exactly() {
     let (server, client) = setup().await;
     mock(&server, "PUT", &format!("{INVOICES}/inv"), 200, json!({})).await;
-
-    let line = InvoiceLineItem {
-        item_external_id: "item".into(),
-        quantity: dec!(1),
-        unit_price: dec!(0.1),
-        net_amount: dec!(0.1),
-        net_amount_currency: Some(dec!(0.02)),
-        gross_amount: dec!(497.67),
-        gross_amount_currency: Some(dec!(100)),
-        ..Default::default()
-    };
-    let mut request = invoice(vec![
-        line.clone(),
+    let request = invoice(vec![
+        InvoiceLineItem {
+            net_amount: dec!(0.1),
+            ..line()
+        },
         InvoiceLineItem {
             net_amount: dec!(0.2),
-            gross_amount: dec!(104.51),
-            gross_amount_currency: None,
-            ..line
+            ..line()
         },
     ]);
-    request.currency_code = "EUR".into();
-    request.exchange_rate = Some(dec!(4.9767));
     client.invoices().update("inv", &request).await.unwrap();
 
     let requests = api_requests(&server).await;
     let text = String::from_utf8(requests[0].body.clone()).unwrap();
     // As written, not just as parsed: 0.1 + 0.2 must not become 0.30000000000000004.
     assert!(text.contains(r#""netAmount":0.3,"#), "{text}");
-    let body = sent_body(&server).await;
+}
+
+/// Sending them without the currency they are in would bill the wrong amounts.
+#[tokio::test]
+async fn currency_amounts_are_not_sent() {
+    let amount = Some(dec!(20));
+    let mut request = invoice(vec![InvoiceLineItem {
+        unit_price_currency: amount,
+        original_net_amount_currency: amount,
+        original_vat_amount_currency: amount,
+        net_amount_currency: amount,
+        vat_amount_currency: amount,
+        gross_amount_currency: amount,
+        excise_amount_currency: amount,
+        discount_net_value_currency: amount,
+        discount_vat_value_currency: amount,
+        discount_gross_value_currency: amount,
+        ..line()
+    }]);
+    request.exchange_rate = Some(dec!(4.9767));
+
+    let body = sent(&request).await;
     assert_eq!(body["exchangeRate"], 4.9767);
-    assert_eq!(body["grossAmount"], 602.18);
-    assert_eq!(body["netAmountCurrency"], 0.04);
-    // The second line lacks it, so a total would be wrong.
-    assert!(body.get("grossAmountCurrency").is_none());
-    // A RON price must not pass for a EUR one.
-    assert!(body["invoiceDetails"][0].get("unitPriceCurrency").is_none());
+    for object in [&body, &body["invoiceDetails"][0]] {
+        for key in object.as_object().unwrap().keys() {
+            assert!(!key.ends_with("Currency"), "{key}");
+        }
+    }
 }
 
 #[tokio::test]
-async fn single_item_invoices_get_defaults_and_keep_the_partner_id() {
-    let (server, client) = setup().await;
-    mock(&server, "POST", INVOICES, 201, json!({"externalId": "inv"})).await;
-    let request = InvoiceRequest {
-        series: "SERIE".into(),
-        document_date: None,
-        due_date: Some(20991231),
-        currency_code: "RON".into(),
-        payment_type: PaymentType::Cash,
-        partner: partner(),
-        item_id: "item".into(),
-        measure_unit_id: None,
-        quantity: None,
-        unit_price: dec!(100),
-        unit_price_currency: None,
-        vat_percent: dec!(21),
-        original_net_amount: dec!(100),
-        original_vat_amount: dec!(21),
-        net_amount: dec!(100),
-        vat_amount: dec!(21),
-        gross_amount: dec!(121),
-        excise_amount: None,
-        vat_on_collection: false,
-    };
-    client.invoices().create(&request).await.unwrap();
-
-    let body = sent_body(&server).await;
-    let date = body["documentDate"].as_u64().unwrap();
-    assert!((20260101..21000101).contains(&date), "{date}");
-    assert_eq!(body["dueDate"], 20991231);
-    assert_eq!(body["partner"]["identificationNumber"], "37888790");
-    assert_eq!(body["grossAmount"], 121);
-    assert_eq!(body["grossAmountCurrency"], 121);
-    assert_contains(
-        &body["invoiceDetails"][0],
-        &json!({
-            "itemExternalId": "item",
-            "measureUnitId": 1,
-            "quantity": 1,
-            "unitPriceCurrency": 100,
-            "exciseAmount": 0,
+async fn sends_every_field_under_its_keez_name() {
+    let request = InvoiceRequestV2 {
+        number: Some(500),
+        exchange_rate: Some(dec!(5)),
+        vat_on_collection: true,
+        comments: Some("PO 4711".into()),
+        storno: Some(InvoiceStorno {
+            series: "SERIE".into(),
+            number: 10,
+            date: 20240215,
         }),
+        supplier_location: Some(false),
+        discount_type: Some(DiscountType::Percent),
+        discount_percent: Some(dec!(10)),
+        discount_value_on_net: Some(true),
+        ..invoice(vec![InvoiceLineItem {
+            item_external_id: "item".into(),
+            item_description: Some("Sprint 12".into()),
+            measure_unit_id: MeasureUnit::Hour,
+            quantity: dec!(2),
+            unit_price: dec!(15),
+            vat_percent: dec!(21),
+            original_net_amount: dec!(30),
+            original_vat_amount: dec!(6.3),
+            net_amount: dec!(27),
+            vat_amount: dec!(5.67),
+            gross_amount: dec!(32.67),
+            excise_amount: dec!(1.25),
+            discount_type: Some(DiscountType::Percent),
+            discount_percent: Some(dec!(10)),
+            discount_value_on_net: Some(true),
+            discount_net_value: Some(dec!(3)),
+            discount_vat_value: Some(dec!(0.63)),
+            discount_gross_value: Some(dec!(3.63)),
+            ..Default::default()
+        }])
+    };
+    let sent_line = json!({
+        "itemExternalId": "item",
+        "itemDescription": "Sprint 12",
+        "measureUnitId": 5,
+        "quantity": 2,
+        "unitPrice": 15,
+        "vatPercent": 21,
+        "originalNetAmount": 30,
+        "originalVatAmount": 6.3,
+        "netAmount": 27,
+        "vatAmount": 5.67,
+        "grossAmount": 32.67,
+        "exciseAmount": 1.25,
+        "discountType": "Percent",
+        "discountPercent": 10,
+        "discountValueOnNet": true,
+        "discountNetValue": 3,
+        "discountVatValue": 0.63,
+        "discountGrossValue": 3.63,
+    });
+    assert_eq!(
+        sent(&request).await,
+        json!({
+            "series": "SERIE",
+            "number": 500,
+            "documentDate": 20260328,
+            "dueDate": 20260328,
+            "currencyCode": "RON",
+            "exchangeRate": 5,
+            "paymentTypeId": 3,
+            "vatOnCollection": true,
+            "comments": "PO 4711",
+            "storno": {"series": "SERIE", "number": 10, "date": 20240215},
+            "supplierLocation": false,
+            "originalNetAmount": 30,
+            "originalVatAmount": 6.3,
+            "netAmount": 27,
+            "vatAmount": 5.67,
+            "grossAmount": 32.67,
+            "exciseAmount": 1.25,
+            "discountType": "Percent",
+            "discountPercent": 10,
+            "discountValueOnNet": true,
+            "discountNetValue": 3,
+            "discountVatValue": 0.63,
+            "discountGrossValue": 3.63,
+            "partner": {
+                "isLegalPerson": true,
+                "partnerName": "DIGITAL KEEZ SRL",
+                "identificationNumber": "37888790",
+                "countryCode": "RO",
+            },
+            "invoiceDetails": [sent_line],
+        })
     );
+}
+
+#[tokio::test]
+async fn amounts_are_rounded_half_away_from_zero() {
+    for (amount, rounded) in [(dec!(1.005), 1.01), (dec!(-1.005), -1.01_f64)] {
+        let request = invoice(vec![InvoiceLineItem {
+            original_net_amount: amount * dec!(10),
+            original_vat_amount: amount,
+            net_amount: amount,
+            vat_amount: amount,
+            gross_amount: amount,
+            excise_amount: amount,
+            discount_net_value: Some(amount),
+            discount_vat_value: Some(amount),
+            discount_gross_value: Some(amount),
+            ..line()
+        }]);
+        let body = sent(&request).await;
+        for object in [&body, &body["invoiceDetails"][0]] {
+            for key in [
+                "originalVatAmount",
+                "netAmount",
+                "vatAmount",
+                "grossAmount",
+                "exciseAmount",
+                "discountNetValue",
+                "discountVatValue",
+                "discountGrossValue",
+            ] {
+                assert_eq!(object[key], rounded, "{key}");
+            }
+            assert_eq!(object["originalNetAmount"], rounded.signum() * 10.05);
+        }
+    }
+}
+
+#[tokio::test]
+async fn quantities_prices_and_percentages_are_not_rounded() {
+    let request = invoice(vec![InvoiceLineItem {
+        quantity: dec!(0.125),
+        unit_price: dec!(248.835),
+        vat_percent: dec!(20.555),
+        discount_type: Some(DiscountType::Percent),
+        discount_percent: Some(dec!(33.333)),
+        ..line()
+    }]);
+    let sent_line = &sent(&request).await["invoiceDetails"][0];
+    assert_eq!(sent_line["quantity"], 0.125);
+    assert_eq!(sent_line["unitPrice"], 248.835);
+    assert_eq!(sent_line["vatPercent"], 20.555);
+    assert_eq!(sent_line["discountPercent"], 33.333);
+}
+
+#[tokio::test]
+async fn totals_add_up_the_rounded_lines() {
+    let unrounded = InvoiceLineItem {
+        net_amount: dec!(9.99),
+        vat_amount: dec!(2.0979),
+        gross_amount: dec!(12.0879),
+        ..line()
+    };
+    let request = invoice(vec![unrounded.clone(), unrounded.clone(), unrounded]);
+    let body = sent(&request).await;
+    assert_eq!(body["netAmount"], 29.97);
+    // Not 6.29 and 36.26, the rounded sums.
+    assert_eq!(body["vatAmount"], 6.3);
+    assert_eq!(body["grossAmount"], 36.27);
+}
+
+#[tokio::test]
+async fn discount_totals_count_lines_without_a_discount_as_zero() {
+    let discounted = InvoiceLineItem {
+        discount_type: Some(DiscountType::Percent),
+        discount_percent: Some(dec!(25)),
+        discount_net_value: Some(dec!(28.75)),
+        ..line()
+    };
+    let body = sent(&invoice(vec![discounted, line()])).await;
+    assert_eq!(body["discountNetValue"], 28.75);
+    // No line has these, and only an invoice-wide discount has a type.
+    for key in ["discountVatValue", "discountType", "discountPercent"] {
+        assert!(body.get(key).is_none(), "{key}");
+    }
+
+    let body = sent(&invoice(vec![line()])).await;
+    for key in body.as_object().unwrap().keys() {
+        assert!(!key.starts_with("discount"), "{key}");
+    }
+    assert_eq!(body["exciseAmount"], 0);
+}
+
+#[tokio::test]
+async fn the_discount_basis_defaults_to_the_one_the_discounted_lines_share() {
+    let on = |basis| InvoiceLineItem {
+        discount_type: Some(DiscountType::Value),
+        discount_value_on_net: basis,
+        ..line()
+    };
+    let not_discounted = InvoiceLineItem {
+        discount_value_on_net: Some(false),
+        ..line()
+    };
+    for (lines, given, expected) in [
+        (vec![on(Some(true)), on(Some(true))], None, Some(true)),
+        (vec![on(Some(false)), line()], None, Some(false)),
+        (vec![on(Some(true)), not_discounted], None, Some(true)),
+        (vec![on(Some(true)), on(Some(false))], None, None),
+        (vec![on(Some(true)), on(None)], None, None),
+        (vec![on(None)], None, None),
+        (vec![line()], None, None),
+        (vec![on(Some(true))], Some(false), Some(false)),
+        (
+            vec![on(Some(true)), on(Some(false))],
+            Some(true),
+            Some(true),
+        ),
+    ] {
+        let request = InvoiceRequestV2 {
+            discount_value_on_net: given,
+            ..invoice(lines)
+        };
+        let body = sent(&request).await;
+        let sent = body.get("discountValueOnNet").map(|v| v.as_bool().unwrap());
+        assert_eq!(sent, expected, "{request:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_storno_invoice_has_a_reference_and_negative_amounts() {
+    let request = InvoiceRequestV2 {
+        storno: Some(InvoiceStorno {
+            series: "SERIE".into(),
+            number: 10,
+            date: 20240215,
+        }),
+        ..invoice(vec![InvoiceLineItem {
+            quantity: dec!(-2),
+            unit_price: dec!(50),
+            original_net_amount: dec!(-100),
+            original_vat_amount: dec!(-21),
+            net_amount: dec!(-100),
+            vat_amount: dec!(-21),
+            gross_amount: dec!(-121),
+            ..line()
+        }])
+    };
+    let body = sent(&request).await;
+    assert_eq!(
+        body["storno"],
+        json!({"series": "SERIE", "number": 10, "date": 20240215})
+    );
+    assert_eq!(body["netAmount"], -100);
+    assert_eq!(body["grossAmount"], -121);
+    assert_eq!(body["invoiceDetails"][0]["quantity"], -2);
+    assert_eq!(body["invoiceDetails"][0]["unitPrice"], 50);
+}
+
+#[tokio::test]
+async fn an_existing_partner_is_sent_as_its_id_only() {
+    let reference = PartnerReference {
+        external_id: "partner-1".into(),
+    };
+    for partner in [reference.into(), InvoicePartner::existing("partner-1")] {
+        let request = InvoiceRequestV2 {
+            partner,
+            ..invoice(vec![line()])
+        };
+        assert_eq!(
+            sent(&request).await["partner"],
+            json!({"externalId": "partner-1"})
+        );
+    }
+}
+
+#[tokio::test]
+async fn partner_details_are_sent_in_full() {
+    let details = json!({
+        "externalId": "partner-1",
+        "isLegalPerson": true,
+        "partnerName": "COMPANIE TEST",
+        "registrationNumber": "J20/1234/2022",
+        "identificationNumber": "12345678",
+        "taxAttribute": "RO",
+        "countryCode": "RO",
+        "countryName": "România",
+        "countyCode": "RO-B",
+        "countyName": "Bucuresti",
+        "cityName": "Sector 1",
+        "addressDetails": "str. Ion Ionescu 60",
+    });
+    let partner: Partner = serde_json::from_value(details.clone()).unwrap();
+    assert_eq!(partner.external_id.as_deref(), Some("partner-1"));
+    let request = InvoiceRequestV2 {
+        partner: partner.into(),
+        ..invoice(vec![line()])
+    };
+    assert_eq!(sent(&request).await["partner"], details);
+}
+
+/// The request for a body of the Keez docs, without its header totals.
+fn docs_request(body: &Value) -> InvoiceRequestV2 {
+    let number = |value: &Value| -> Decimal { value.to_string().parse().unwrap() };
+    let amount = |value: &Value| value.as_f64().map(|_| number(value));
+    let date = |value: &Value| u32::try_from(value.as_u64().unwrap()).unwrap();
+    let discount_type =
+        |value: &Value| -> Option<DiscountType> { serde_json::from_value(value.clone()).unwrap() };
+    let lines = body["invoiceDetails"].as_array().unwrap().iter();
+    let lines = lines.map(|line| InvoiceLineItem {
+        item_external_id: line["itemExternalId"].as_str().unwrap().into(),
+        measure_unit_id: serde_json::from_value(line["measureUnitId"].clone()).unwrap(),
+        quantity: number(&line["quantity"]),
+        unit_price: number(&line["unitPrice"]),
+        vat_percent: number(&line["vatPercent"]),
+        original_net_amount: number(&line["originalNetAmount"]),
+        original_vat_amount: number(&line["originalVatAmount"]),
+        net_amount: number(&line["netAmount"]),
+        vat_amount: number(&line["vatAmount"]),
+        gross_amount: number(&line["grossAmount"]),
+        discount_type: discount_type(&line["discountType"]),
+        discount_percent: amount(&line["discountPercent"]),
+        discount_value_on_net: line["discountValueOnNet"].as_bool(),
+        discount_net_value: amount(&line["discountNetValue"]),
+        discount_vat_value: amount(&line["discountVatValue"]),
+        discount_gross_value: amount(&line["discountGrossValue"]),
+        ..Default::default()
+    });
+    InvoiceRequestV2 {
+        vat_on_collection: body["vatOnCollection"].as_bool().unwrap(),
+        discount_type: discount_type(&body["discountType"]),
+        discount_percent: amount(&body["discountPercent"]),
+        storno: serde_json::from_value(body["storno"].clone()).unwrap(),
+        ..InvoiceRequestV2::new(
+            body["series"].as_str().unwrap(),
+            date(&body["documentDate"]),
+            date(&body["dueDate"]),
+            body["currencyCode"].as_str().unwrap(),
+            serde_json::from_value(body["paymentTypeId"].clone()).unwrap(),
+            serde_json::from_value::<Partner>(body["partner"].clone()).unwrap(),
+            lines.collect(),
+        )
+    }
+}
+
+/// `example_RON_RON_simplified.json` is left out: its lines have no amounts, which
+/// [`InvoiceLineItem`] requires.
+#[tokio::test]
+async fn sends_the_examples_of_the_keez_docs() {
+    for (name, text) in [
+        (
+            "RON_RON",
+            include_str!("fixtures/keez-docs/example_RON_RON.json"),
+        ),
+        (
+            "discount_details_percent",
+            include_str!("fixtures/keez-docs/example_RON_RON_w_discount_details_percent.json"),
+        ),
+        (
+            "discount_details_value",
+            include_str!("fixtures/keez-docs/example_RON_RON_w_discount_details_value.json"),
+        ),
+        (
+            "discount_header_percent",
+            include_str!("fixtures/keez-docs/example_RON_RON_w_discount_header_percent.json"),
+        ),
+        (
+            "discount_header_value_gross",
+            include_str!("fixtures/keez-docs/example_RON_RON_w_discount_header_value_gross.json"),
+        ),
+        (
+            "discount_header_value_net",
+            include_str!("fixtures/keez-docs/example_RON_RON_w_discount_header_value_net.json"),
+        ),
+        (
+            "storno",
+            include_str!("fixtures/keez-docs/example_storno.json"),
+        ),
+    ] {
+        let mut example: Value = serde_json::from_str(text).unwrap();
+        // The docs have these as strings, but they are numbers elsewhere.
+        if let Some(storno) = example.get_mut("storno") {
+            for key in ["number", "date"] {
+                storno[key] = storno[key].as_str().unwrap().parse::<u64>().unwrap().into();
+            }
+        }
+        let body = sent(&docs_request(&example)).await;
+
+        // The crate always sends the excise amounts, and leaves out what the docs set to null.
+        let add_excise = |object: &mut Value| {
+            let fields = object.as_object_mut().unwrap();
+            fields.insert("exciseAmount".into(), json!(0));
+            fields.retain(|_, value| !value.is_null());
+        };
+        add_excise(&mut example);
+        for line in example["invoiceDetails"].as_array_mut().unwrap() {
+            add_excise(line);
+        }
+        assert_eq!(body, example, "{name}");
+    }
 }
 
 #[tokio::test]
@@ -255,6 +604,34 @@ async fn reads_an_invoice() {
     assert_eq!(invoice.payment_type_id, Some(PaymentType::BankTransfer));
     assert_eq!(invoice.partner.identification_number, None);
     assert_eq!(invoice.items[0].measure_unit_id, Some(MeasureUnit::Hour));
+    assert_eq!(invoice.supplier_location, None);
+    assert_eq!(invoice.discount_type, None);
+    assert_eq!(invoice.discount_percent, None);
+}
+
+/// An update without them clears them, so callers must be able to read them first.
+#[tokio::test]
+async fn reads_the_place_of_supply_and_the_invoice_wide_discount() {
+    let (server, client) = setup().await;
+    let body = json!({
+        "series": "PDI",
+        "documentDate": 20230423,
+        "currencyCode": "RON",
+        "netAmount": 90,
+        "vatAmount": 18.9,
+        "grossAmount": 108.9,
+        "supplierLocation": false,
+        "discountType": "Percent",
+        "discountPercent": 10,
+        "partner": {"isLegalPerson": true, "partnerName": "DIGITAL KEEZ SRL"},
+        "invoiceDetails": [],
+    });
+    mock(&server, "GET", &format!("{INVOICES}/inv"), 200, body).await;
+
+    let invoice = client.invoices().get_by_id("inv").await.unwrap();
+    assert_eq!(invoice.supplier_location, Some(false));
+    assert_eq!(invoice.discount_type, Some(DiscountType::Percent));
+    assert_eq!(invoice.discount_percent, Some(dec!(10)));
 }
 
 #[tokio::test]

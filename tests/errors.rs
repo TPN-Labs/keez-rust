@@ -5,7 +5,7 @@ use std::time::Duration;
 use common::*;
 use keez_invoicing::{
     CreateItemRequest, Environment, Error, ErrorDetail, InvoiceRequestV2, ItemCategory, KeezClient,
-    MeasureUnit, Partner, PatchItemRequest, PaymentType, UpdateItemRequest,
+    MeasureUnit, PatchItemRequest, UpdateItemRequest,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path, path_regex};
@@ -56,19 +56,7 @@ const BODY_ID_OPERATIONS: [&str; 5] = [
 ];
 
 fn invoice() -> InvoiceRequestV2 {
-    InvoiceRequestV2 {
-        series: "INV".into(),
-        number: None,
-        document_date: 20260101,
-        due_date: 20260131,
-        currency_code: "RON".into(),
-        exchange_rate: None,
-        payment_type: PaymentType::BankTransfer,
-        partner: Partner::default(),
-        items: vec![],
-        vat_on_collection: false,
-        comments: None,
-    }
+    common::invoice(vec![line()])
 }
 
 fn replacement_item() -> UpdateItemRequest {
