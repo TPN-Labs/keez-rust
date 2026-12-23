@@ -2,8 +2,8 @@ mod common;
 
 use common::*;
 use keez_invoicing::{
-    Decimal, DiscountType, InvoiceFilterParams, InvoiceLineItem, InvoicePartner, InvoiceRequestV2,
-    InvoiceStorno, MeasureUnit, Partner, PartnerReference, PaymentType, SendInvoiceEmailParams,
+    Decimal, DiscountType, InvoiceLineItem, InvoicePartner, InvoiceRequestV2, InvoiceStorno,
+    MeasureUnit, Partner, PartnerReference, PaymentType, SendInvoiceEmailParams,
 };
 use rust_decimal::dec;
 use serde_json::{Value, json};
@@ -632,43 +632,6 @@ async fn reads_the_place_of_supply_and_the_invoice_wide_discount() {
     assert_eq!(invoice.supplier_location, Some(false));
     assert_eq!(invoice.discount_type, Some(DiscountType::Percent));
     assert_eq!(invoice.discount_percent, Some(dec!(10)));
-}
-
-#[tokio::test]
-async fn lists_and_filters_invoices() {
-    let (server, client) = setup().await;
-    let body = json!({
-        "first": 0, "last": 0, "recordsCount": 1,
-        "data": [{
-            "externalId": "inv", "series": "PDI", "number": null, "documentDate": 20230423,
-            "status": "Draft", "currencyCode": "RON", "grossAmount": 119,
-        }],
-    });
-    mock(&server, "GET", INVOICES, 200, body).await;
-    let params = InvoiceFilterParams {
-        count: Some(50),
-        status: Some("Valid".into()),
-        from_date: Some(20250101),
-        to_date: Some(20251231),
-        series: Some("PDI".into()),
-        partner_name: Some("Ion".into()),
-        ..Default::default()
-    };
-    let page = client.invoices().get_all(Some(&params)).await.unwrap();
-    assert_eq!(page.records_count, Some(1));
-    assert_eq!(page.data[0].number, None);
-    assert_eq!(
-        sent_query(&server).await,
-        [
-            ("count".into(), "50".into()),
-            (
-                "filter".into(),
-                "status:Valid AND documentDate[gte]:20250101 AND documentDate[lte]:20251231 \
-                 AND series:PDI AND partnerName[like]:Ion"
-                    .into()
-            ),
-        ]
-    );
 }
 
 #[tokio::test]

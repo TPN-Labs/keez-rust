@@ -119,14 +119,14 @@ Amounts are [`Decimal`](https://docs.rs/rust_decimal)s, so they add up exactly. 
 ### Creating an item
 
 ```rust,no_run
-use keez_invoicing::{CreateItemRequest, MeasureUnit, PatchItemRequest};
+use keez_invoicing::{CreateItemRequest, ItemCategory, MeasureUnit, PatchItemRequest};
 
 # async fn run(client: keez_invoicing::KeezClient) -> Result<(), keez_invoicing::Error> {
 let item_id = client
     .items()
     .create(&CreateItemRequest {
         name: "Consulting".into(),
-        category_external_id: "MISCSRV".into(),
+        category_external_id: ItemCategory::Miscsrv,
         currency_code: "RON".into(),
         measure_unit_id: MeasureUnit::Hour,
         ..Default::default()
@@ -194,11 +194,11 @@ For other currencies, set `currency_code` and give all amounts in that currency:
 ### Filtering invoices
 
 ```rust,no_run
-use keez_invoicing::InvoiceFilterParams;
+use keez_invoicing::{InvoiceFilterParams, InvoiceStatus};
 
 # async fn run(client: keez_invoicing::KeezClient) -> Result<(), keez_invoicing::Error> {
 let params = InvoiceFilterParams {
-    status: Some("Valid".into()), // or "Draft", "Cancelled"
+    status: Some(InvoiceStatus::Valid), // or Draft, Canceled
     from_date: Some(20260101),
     to_date: Some(20261231),
     count: Some(50),

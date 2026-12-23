@@ -2,14 +2,15 @@ mod common;
 
 use common::*;
 use keez_invoicing::{
-    CreateItemRequest, Environment, Error, ErrorDetail, InvoiceRequestV2, KeezClient,
-    PatchItemRequest,
+    CreateItemRequest, Environment, Error, ErrorDetail, InvoiceRequestV2, ItemCategory, KeezClient,
+    MeasureUnit, PatchItemRequest, UpdateItemRequest,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const OPERATIONS: [(&str, &str); 15] = [
+/// All but `items.patch`, which first reads the item and fails there; see `tests/items.rs`.
+const OPERATIONS: [(&str, &str); 17] = [
     ("invoices.get_all", "Failed to get all invoices"),
     ("invoices.get_by_id", "Failed to get invoice details"),
     ("invoices.create", "Failed to create invoice"),
@@ -26,16 +27,19 @@ const OPERATIONS: [(&str, &str); 15] = [
     ("items.get_all", "Failed to get all items"),
     ("items.get_by_id", "Failed to get item by ID"),
     ("items.create", "Failed to create item"),
+    ("items.create_with_id", "Failed to create item"),
     ("items.update", "Failed to update item"),
-    ("items.patch", "Failed to patch item"),
+    ("nomenclature.measure_units", "Failed to get measure units"),
+    ("nomenclature.payment_types", "Failed to get payment types"),
 ];
 
 /// Operations that put an ID in the URL.
-const PATH_ID_OPERATIONS: [&str; 6] = [
+const PATH_ID_OPERATIONS: [&str; 7] = [
     "invoices.get_by_id",
     "invoices.update",
     "invoices.download_pdf",
     "items.get_by_id",
+    "items.create_with_id",
     "items.update",
     "items.patch",
 ];
@@ -53,10 +57,29 @@ fn invoice() -> InvoiceRequestV2 {
     common::invoice(vec![line()])
 }
 
+fn replacement_item() -> UpdateItemRequest {
+    UpdateItemRequest {
+        name: "Servicii".into(),
+        code: None,
+        category_external_id: ItemCategory::Miscsrv,
+        currency_code: "RON".into(),
+        measure_unit_id: MeasureUnit::Hour,
+        is_active: true,
+        has_excise: None,
+        excise_value: None,
+        is_stockable: None,
+    }
+}
+
 /// Runs the operation called `name`, with `id` if it takes one.
 async fn call(client: &KeezClient, name: &str, id: &str) -> Result<(), Error> {
     let (invoices, items) = (client.invoices(), client.items());
+    let nomenclature = client.nomenclature();
     let item = CreateItemRequest::default();
+    let patch = PatchItemRequest {
+        is_active: Some(false),
+        ..Default::default()
+    };
     match name {
         "invoices.get_all" => invoices.get_all(None).await.map(drop),
         "invoices.get_by_id" => invoices.get_by_id(id).await.map(drop),
@@ -71,8 +94,11 @@ async fn call(client: &KeezClient, name: &str, id: &str) -> Result<(), Error> {
         "items.get_all" => items.get_all(None).await.map(drop),
         "items.get_by_id" => items.get_by_id(id).await.map(drop),
         "items.create" => items.create(&item).await.map(drop),
-        "items.update" => items.update(id, &item).await,
-        "items.patch" => items.patch(id, &PatchItemRequest::default()).await,
+        "items.create_with_id" => items.create_with_id(id, &item).await.map(drop),
+        "items.update" => items.update(id, &replacement_item()).await,
+        "items.patch" => items.patch(id, &patch).await,
+        "nomenclature.measure_units" => nomenclature.measure_units().await.map(drop),
+        "nomenclature.payment_types" => nomenclature.payment_types().await.map(drop),
         _ => panic!("unknown operation {name}"),
     }
 }
@@ -316,6 +342,8 @@ async fn an_unreadable_answer_to_a_successful_request_is_a_decode_error() {
         "items.get_all",
         "items.get_by_id",
         "items.create",
+        "nomenclature.measure_units",
+        "nomenclature.payment_types",
     ] {
         let (_server, client) =
             answering(ResponseTemplate::new(201).set_body_string("maintenance")).await;

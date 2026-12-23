@@ -15,6 +15,8 @@ exclude = [".github/"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false }
+futures-core = "0.3"
+futures-util = { version = "0.3", default-features = false }
 reqwest = { version = "0.13", features = ["form", "json", "query"] }
 rust_decimal = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
@@ -24,6 +26,7 @@ tokio = { version = "1", features = ["sync", "time"] }
 tracing = "0.1"
 
 [dev-dependencies]
+futures-util = "0.3"
 rust_decimal = { version = "1", features = ["macros"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 wiremock = "0.6"

@@ -1,8 +1,8 @@
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
-use crate::MeasureUnit;
 use crate::list::Page;
+use crate::{ItemCategory, MeasureUnit};
 
 /// An item stored in Keez.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -16,7 +16,9 @@ pub struct ItemResponse {
     /// Code.
     pub code: Option<String>,
     /// Keez category.
-    pub category_external_id: Option<String>,
+    pub category_external_id: Option<ItemCategory>,
+    /// Romanian name of the category.
+    pub category_name: Option<String>,
     /// ISO 4217 currency code.
     pub currency_code: Option<String>,
     /// Unit of measure.

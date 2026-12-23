@@ -20,6 +20,7 @@ mod http;
 mod invoices;
 mod items;
 mod list;
+mod nomenclature;
 mod number;
 mod types;
 mod validate;
@@ -28,14 +29,15 @@ pub use client::{Environment, KeezClient, KeezClientBuilder};
 pub use error::{ApiError, Error, ErrorDetail};
 pub use invoices::{
     AllInvoicesResponse, DiscountType, InvoiceClient, InvoiceFilterParams, InvoiceItem,
-    InvoiceLineItem, InvoicePartner, InvoiceRequestV2, InvoiceResponse, InvoiceStorno, Partner,
-    PartnerReference, SendInvoiceEmailParams, ShortInvoiceResponse,
+    InvoiceLineItem, InvoiceOrderProperty, InvoicePartner, InvoiceRequestV2, InvoiceResponse,
+    InvoiceStorno, Partner, PartnerReference, SendInvoiceEmailParams, ShortInvoiceResponse,
 };
 pub use items::{
-    AllItemsResponse, CreateItemRequest, ItemClient, ItemFilterParams, ItemResponse,
-    PatchItemRequest, UpdateItemRequest,
+    AllItemsResponse, CreateItemRequest, ItemClient, ItemFilterParams, ItemOrderProperty,
+    ItemResponse, PatchItemRequest, UpdateItemRequest,
 };
-pub use list::Page;
+pub use list::{Direction, OrderBy, Page};
+pub use nomenclature::{MeasureUnitResponse, NomenclatureClient, PaymentTypeResponse};
 pub use rust_decimal::Decimal;
 pub use types::{InvoiceStatus, ItemCategory, MeasureUnit, PaymentType};
 
