@@ -58,7 +58,9 @@ impl<'a> InvoiceClient<'a> {
     /// after the first error.
     ///
     /// Pages are read by position, so invoices created or deleted in the meantime
-    /// move the later pages: some can be skipped or returned twice.
+    /// move the later pages: some can be skipped or returned twice. The same goes
+    /// for changes that affect `params`: validating each invoice while iterating over
+    /// the drafts skips some of them. Collect the stream before making such changes.
     ///
     /// ```no_run
     /// use futures_util::TryStreamExt;

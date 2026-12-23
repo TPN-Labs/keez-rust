@@ -63,7 +63,9 @@ impl<'a> ItemClient<'a> {
     /// after the first error.
     ///
     /// Pages are read by position, so items created or deleted in the meantime
-    /// move the later pages: some can be skipped or returned twice.
+    /// move the later pages: some can be skipped or returned twice. The same goes
+    /// for changes that affect `params`: deactivating each item while iterating over
+    /// the active ones skips some of them. Collect the stream before making such changes.
     ///
     /// ```no_run
     /// use futures_util::TryStreamExt;
