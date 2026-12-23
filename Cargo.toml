@@ -14,7 +14,7 @@ categories = ["api-bindings"]
 exclude = [".github/"]
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono = { version = "0.4", default-features = false }
 fastrand = "2"
 futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false }

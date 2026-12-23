@@ -152,15 +152,13 @@ use keez_invoicing::{
 # async fn run(client: keez_invoicing::KeezClient) -> Result<(), keez_invoicing::Error> {
 let invoice_id = client
     .invoices()
-    .create(&InvoiceRequestV2 {
-        series: "INV".into(),
-        number: None, // only needed for the first invoice of a series
-        document_date: 20260101,
-        due_date: 20260115,
-        currency_code: "RON".into(),
-        exchange_rate: None,
-        payment_type: PaymentType::BankTransfer,
-        partner: Partner {
+    .create(&InvoiceRequestV2::new(
+        "INV",
+        20260101,
+        20260115,
+        "RON",
+        PaymentType::BankTransfer,
+        Partner {
             is_legal_person: false,
             partner_name: "John Doe".into(),
             country_code: Some("RO".into()),
@@ -171,7 +169,7 @@ let invoice_id = client
             address_details: Some("Str. Comerciala nr. 4".into()),
             ..Default::default()
         },
-        items: vec![InvoiceLineItem {
+        vec![InvoiceLineItem {
             item_external_id: "KEEZ_ITEM_ID".into(),
             measure_unit_id: MeasureUnit::Piece,
             quantity: Decimal::from(2),
@@ -184,16 +182,14 @@ let invoice_id = client
             gross_amount: Decimal::new(48279, 2),
             ..Default::default()
         }],
-        vat_on_collection: false,
-        comments: None,
-    })
+    ))
     .await?;
 println!("Created invoice with external ID: {invoice_id}");
 # Ok(())
 # }
 ```
 
-For other currencies, set `exchange_rate` and fill in the `*_currency` amounts of each line. `InvoiceRequest` is a simpler, single-item alternative kept for parity with keez-node.
+For other currencies, set `currency_code` and give all amounts in that currency: Keez bills them as they are, so RON amounts on a EUR invoice would be billed as EUR. The `*_currency` amounts are not sent yet. `InvoiceRequest` is a simpler, single-item alternative kept for parity with keez-node.
 
 ### Filtering invoices
 

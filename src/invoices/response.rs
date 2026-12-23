@@ -1,7 +1,7 @@
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
-use super::request::Partner;
+use super::request::{DiscountType, Partner};
 use crate::list::Page;
 use crate::{MeasureUnit, PaymentType};
 
@@ -127,6 +127,9 @@ pub struct InvoiceResponse {
     pub vat_on_collection: Option<bool>,
     /// Comments shown on the invoice.
     pub comments: Option<String>,
+    /// Whether the place of supply is in Romania. Missing if it was not set. An
+    /// [update](crate::InvoiceClient::update) without it clears it.
+    pub supplier_location: Option<bool>,
     /// The customer.
     pub partner: Partner,
     /// Invoice lines.
@@ -144,6 +147,10 @@ pub struct InvoiceResponse {
     pub gross_amount: Decimal,
     /// Excise amount.
     pub excise_amount: Option<Decimal>,
+    /// Type of the invoice-wide discount, if there is one.
+    pub discount_type: Option<DiscountType>,
+    /// Percentage of the invoice-wide discount, for [`DiscountType::Percent`].
+    pub discount_percent: Option<Decimal>,
     /// Whether the discount applies to the net rather than the gross value.
     pub discount_value_on_net: Option<bool>,
     /// Discounted net value.
