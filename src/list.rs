@@ -13,7 +13,9 @@ const DEFAULT_PAGE_SIZE: u32 = 100;
 pub struct Page<T> {
     /// Index of the first record in the page.
     pub first: Option<u64>,
-    /// Index of the last record in the page. `None` for an empty page of items.
+    /// Index of the last record in the page. `None` if no record matches.
+    ///
+    /// For an `offset` beyond the last invoice, Keez still gives the index of that invoice.
     pub last: Option<u64>,
     /// Total number of matching records.
     ///
@@ -47,7 +49,8 @@ pub struct OrderBy<P> {
 #[serde(rename_all = "camelCase")]
 struct Envelope<T> {
     first: Option<u64>,
-    last: Option<u64>,
+    /// -1 if no record matches.
+    last: Option<i64>,
     records_count: Option<u64>,
     data: Vec<T>,
 }
@@ -70,7 +73,7 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for Page<T> {
         };
         Ok(Self {
             first: page.first,
-            last: page.last,
+            last: page.last.and_then(|last| last.try_into().ok()),
             records_count: page.records_count,
             data: page.data,
         })

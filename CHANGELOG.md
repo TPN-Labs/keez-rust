@@ -5,6 +5,11 @@ rename that section to the new version when releasing.
 
 ## [Unreleased]
 
+### Fixed
+
+- `invoices().get_all` and `invoices().iterate` failed with an `Error::Decode` when no invoice matched the filter. They now
+  return an empty page and an empty stream.
+
 ## [0.2.0] - 2026-12-23
 
 This version has breaking changes, and one of them needs a check of your data as well as of your code: review the foreign
