@@ -9,6 +9,8 @@ rename that section to the new version when releasing.
 
 - `invoices().get_all` and `invoices().iterate` failed with an `Error::Decode` when no invoice matched the filter. They now
   return an empty page and an empty stream ([#14](https://github.com/TPN-Labs/keez-rust/pull/14)).
+- A `count` of 0 in `InvoiceFilterParams` or `ItemFilterParams` is an `Error::Validation`. Keez ignores it and returned
+  every item, and the answer for invoices could not be read ([#14](https://github.com/TPN-Labs/keez-rust/pull/14)).
 
 ## [0.2.0] - 2026-12-23
 

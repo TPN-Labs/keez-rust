@@ -13,9 +13,10 @@ const DEFAULT_PAGE_SIZE: u32 = 100;
 pub struct Page<T> {
     /// Index of the first record in the page.
     pub first: Option<u64>,
-    /// Index of the last record in the page. `None` if no record matches.
+    /// Index of the last record in the page. `None` for an empty page.
     ///
-    /// For an `offset` beyond the last invoice, Keez still gives the index of that invoice.
+    /// The exception is an `offset` beyond the last invoice, where Keez gives the index of that
+    /// invoice.
     pub last: Option<u64>,
     /// Total number of matching records.
     ///
@@ -101,6 +102,12 @@ pub(crate) fn query(
         query.push(("offset", offset.to_string()));
     }
     if let Some(count) = count {
+        // Keez ignores a 0 and returns every record.
+        if count == 0 {
+            return Err(Error::validation(
+                "Invalid \"count\": expected a positive integer, got 0".to_owned(),
+            ));
+        }
         query.push(("count", count.to_string()));
     }
 

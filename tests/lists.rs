@@ -478,6 +478,30 @@ async fn a_filter_that_matches_no_invoice_returns_an_empty_page() {
     assert!(page.data.is_empty());
 }
 
+/// Keez ignores a count of 0, and would return every record.
+#[tokio::test]
+async fn a_count_of_zero_is_rejected() {
+    let (server, client) = setup().await;
+    let invoices = InvoiceFilterParams {
+        count: Some(0),
+        ..Default::default()
+    };
+    let items = ItemFilterParams {
+        count: Some(0),
+        ..Default::default()
+    };
+    for error in [
+        client.invoices().get_all(Some(&invoices)).await.err(),
+        client.items().get_all(Some(&items)).await.err(),
+    ] {
+        assert_validation(
+            &error.expect("a count of 0 is rejected"),
+            "Invalid \"count\": expected a positive integer, got 0",
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn item_pages_are_numbered_by_the_client() {
     // (rows, offset, count) and the expected (first, last, records_count)
